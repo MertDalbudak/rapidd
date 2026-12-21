@@ -6,7 +6,7 @@ All notable changes to `@rapidd/core` are documented here. This project follows
 (the framework source is copied into your project rather than installed), framework fixes below
 do **not** reach existing projects via `npm update` — see the linked section for how to adopt them.
 
-## [Unreleased]
+## [3.1.0] - 2026-12-21
 
 Access control is code only, and Rapidd no longer assumes a role: users with roles in a column,
 in their own table, in directory groups or as flags all work the same way.
