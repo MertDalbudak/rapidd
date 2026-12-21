@@ -11,7 +11,7 @@ const load = (): typeof import('../../src/core/prisma') => {
         jest.doMock(path.join(process.cwd(), 'prisma', 'client'), () => ({
             PrismaClient: class { $extends() { return this; } },
             Prisma: {},
-        }));
+        }), { virtual: true }); // generated — not there in a fresh checkout
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         mod = require('../../src/core/prisma');
     });
