@@ -54,6 +54,7 @@
     "field_not_nullable": "Le champ '{field}' ne peut pas être nul",
     "relation_not_included": "La relation '{relation}' est référencée dans les champs mais non incluse. {hint}",
     "max_nesting_depth_exceeded": "Profondeur d'imbrication maximale de {depth} dépassée",
+    "include_repeats_list": "La liste « {relation} » de « {modelName} » figure déjà dans ce chemin — un chemin ne peut pas revenir à une liste déjà traversée",
     "no_file_uploaded": "Aucun fichier téléchargé",
     "logged_out": "Déconnecté",
     "db_connection_failed": "La connexion à la base de données n'a pas pu être établie",

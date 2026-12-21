@@ -55,3 +55,8 @@ export function parseScalar(field: DMMFField | undefined, value: unknown): unkno
             return value;
     }
 }
+
+/** A comma-separated query parameter, also given several times: ?fields=id&fields=name is ?fields=id,name */
+export function listParam<T>(value: T): T | string {
+    return Array.isArray(value) && value.every((item) => typeof item === 'string') ? value.filter(Boolean).join(',') : value;
+}

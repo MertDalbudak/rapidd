@@ -54,6 +54,7 @@
     "field_not_nullable": "Feld '{field}' darf nicht null sein",
     "relation_not_included": "Relation '{relation}' wird in Feldern referenziert, aber nicht eingeschlossen. {hint}",
     "max_nesting_depth_exceeded": "Maximale Verschachtelungstiefe von {depth} überschritten",
+    "include_repeats_list": "Die Liste '{relation}' von '{modelName}' kommt in diesem Pfad bereits vor — ein Pfad kann nicht zu einer Liste zurückkehren, durch die er schon führt",
     "no_file_uploaded": "Keine Datei hochgeladen",
     "logged_out": "Abgemeldet",
     "db_connection_failed": "Verbindung zur Datenbank konnte nicht hergestellt werden",

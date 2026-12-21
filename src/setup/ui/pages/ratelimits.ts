@@ -4,6 +4,8 @@
 export function installRateLimitsPage(R) {
     const h = R.h;
     const S = R.S;
+    // The rule for 401 answers on any path (plugins/rateLimit) — not a path itself
+    const UNAUTHORIZED = '401';
     const UNITS = [['1000', 'seconds'], ['60000', 'minutes'], ['3600000', 'hours']];
 
     const limits = () => R.fileJson('rateLimit', {});
@@ -28,7 +30,7 @@ export function installRateLimitsPage(R) {
     };
     /** The rule for a path: the longest matching prefix, else the default */
     function ruleFor(path, rules) {
-        const prefix = Object.keys(rules).sort((a, b) => b.length - a.length).find((p) => path.startsWith(p));
+        const prefix = Object.keys(rules).filter((p) => p !== UNAUTHORIZED).sort((a, b) => b.length - a.length).find((p) => path.startsWith(p));
         return prefix ? [prefix, rules[prefix]] : [null, {}];
     }
 
@@ -74,6 +76,9 @@ export function installRateLimitsPage(R) {
                         !rules['/auth/login'] ? R.button('Protect sign-in', { size: 'sm', kind: 'ghost', icon: 'shield', title: '10 failed sign-ins per 15 minutes', onClick: () => change((all) => {
                             all['/auth/login'] = { maxRequests: 10, windowMs: 900000, ignoreSuccessfulRequests: true };
                         }) }) : null,
+                        !rules[UNAUTHORIZED] ? R.button('Limit 401 answers', { size: 'sm', kind: 'ghost', icon: 'shield', title: 'Failed Basic authentication and every other request answered 401 — 100 per 15 minutes, also without a rule here', onClick: () => change((all) => {
+                            all[UNAUTHORIZED] = { maxRequests: 100, windowMs: 900000 };
+                        }) }) : null,
                     ],
                 },
                 entries.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
@@ -81,7 +86,7 @@ export function installRateLimitsPage(R) {
                     h('tbody', null, entries.map(([path, r], i) => {
                         const [amount, unit] = windowOf(r.windowMs !== undefined ? r.windowMs : Number(R.value('RATE_LIMIT_WINDOW_MS') || 900000));
                         return h('tr', null,
-                            h('td', null, h('input', { class: 'input sm mono', id: 'rl-path-' + i, value: path, 'aria-label': 'Path prefix', onchange: (e) => change((all) => {
+                            path === UNAUTHORIZED ? h('td', { text: '401 answers, any path' }) : h('td', null, h('input', { class: 'input sm mono', id: 'rl-path-' + i, value: path, 'aria-label': 'Path prefix', onchange: (e) => change((all) => {
                                 const next = e.target.value.trim();
                                 if (!next || next === path) return;
                                 const ordered = Object.entries(all).map(([k, v]) => [k === path ? next : k, v]);
@@ -94,7 +99,7 @@ export function installRateLimitsPage(R) {
                                 h('input', { class: 'input sm', id: 'rl-win-' + i, inputmode: 'numeric', style: { maxWidth: '80px' }, 'aria-label': 'Window', value: String(amount),
                                     onchange: (e) => change((all) => { all[path].windowMs = Math.round(Number(e.target.value) * Number(unit)); }) }),
                                 R.select(UNITS, unit, (u) => change((all) => { all[path].windowMs = amount * Number(u); }), { size: 'sm', label: 'Unit' }))),
-                            h('td', null, R.seg([['all', 'Every request'], ['failed', 'Failed only']], r.ignoreSuccessfulRequests ? 'failed' : 'all',
+                            path === UNAUTHORIZED ? h('td', { text: 'Failed Basic authentication, missing or invalid tokens' }) : h('td', null, R.seg([['all', 'Every request'], ['failed', 'Failed only']], r.ignoreSuccessfulRequests ? 'failed' : 'all',
                                 (v) => change((all) => { if (v === 'failed') all[path].ignoreSuccessfulRequests = true; else delete all[path].ignoreSuccessfulRequests; }), { label: 'Count' })),
                             h('td', { class: 'shrink' }, R.button('', { kind: 'ghost', size: 'sm', icon: 'trash', aria: 'Remove ' + path, onClick: () => change((all) => { delete all[path]; }) })));
                     }))))

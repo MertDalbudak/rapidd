@@ -66,15 +66,19 @@ export function validateAppConfig(config: Record<string, any>): string[] {
     return problems;
 }
 
-/** config/rate-limit.json: path prefix → limit */
+/** The rule for 401 answers, on any path (plugins/rateLimit) */
+const UNAUTHORIZED_RULE = '401';
+
+/** config/rate-limit.json: path prefix (or 401) → limit */
 export function validateRateLimits(config: Record<string, any>): string[] {
     const problems: string[] = [];
     for (const [prefix, rule] of Object.entries(config)) {
-        if (!prefix.startsWith('/')) problems.push(`${prefix}: paths start with /`);
+        if (prefix !== UNAUTHORIZED_RULE && !prefix.startsWith('/')) problems.push(`${prefix}: paths start with /`);
         if (!rule || typeof rule !== 'object' || Array.isArray(rule)) { problems.push(`${prefix}: must be an object`); continue; }
         if (rule.maxRequests !== undefined && !(Number.isInteger(rule.maxRequests) && rule.maxRequests >= 0)) problems.push(`${prefix}.maxRequests: a whole number ≥ 0`);
         if (rule.windowMs !== undefined && !(Number.isInteger(rule.windowMs) && rule.windowMs > 0)) problems.push(`${prefix}.windowMs: milliseconds > 0`);
         if (rule.ignoreSuccessfulRequests !== undefined && typeof rule.ignoreSuccessfulRequests !== 'boolean') problems.push(`${prefix}.ignoreSuccessfulRequests: true or false`);
+        if (prefix === UNAUTHORIZED_RULE && rule.ignoreSuccessfulRequests !== undefined) problems.push(`${prefix}.ignoreSuccessfulRequests: only for paths — this rule counts 401 answers`);
         const unknown = Object.keys(rule).filter((k) => !['maxRequests', 'windowMs', 'ignoreSuccessfulRequests'].includes(k));
         if (unknown.length) problems.push(`${prefix}: unknown setting(s) ${unknown.join(', ')}`);
     }

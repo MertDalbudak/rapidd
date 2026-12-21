@@ -783,7 +783,11 @@ export class Auth {
 
     // ── Auth Handlers ───────────────────────────────
 
-    async handleBasicAuth(credentials: string): Promise<RapiddUser | null> {
+    /**
+     * The user of Basic credentials, null when they are wrong — or could not be checked, which
+     * `outcome.unavailable` tells (the directory is down)
+     */
+    async handleBasicAuth(credentials: string, outcome: { unavailable?: boolean } = {}): Promise<RapiddUser | null> {
         try {
             const decoded = Buffer.from(credentials, 'base64').toString('utf-8');
             const colonIndex = decoded.indexOf(':');
@@ -798,7 +802,8 @@ export class Auth {
             if (!resolved) return null;
             await this._validateUser(resolved.user, { event: 'token', provider: provider.name, identity });
             return resolved.user;
-        } catch {
+        } catch (err) {
+            outcome.unavailable = !(err instanceof ErrorResponse) || err.status_code >= 500;
             return null;
         }
     }

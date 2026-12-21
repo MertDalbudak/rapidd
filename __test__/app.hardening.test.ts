@@ -59,6 +59,7 @@ beforeAll(() => {
             fastify.get('/', async () => { throw new Error('kaboom'); });
             fastify.get('/denied', async () => { throw new (require(${JSON.stringify(path.join(__dirname, '../src/core/errors'))}).ErrorResponse)(403, 'no_permission'); });
             fastify.get('/ip', async (request) => ({ ip: request.ip }));
+            fastify.get('/key/:id', async (request) => ({ id: request.params.id }));
         };
     `);
     process.env.ROUTES_PATH = ROUTES;
@@ -84,6 +85,26 @@ afterEach(() => {
 
 const build = (options: Record<string, unknown> = {}) =>
     buildApp({ routesPath: ROUTES, rateLimit: false, processHandlers: false, ...options });
+
+describe('composite keys in URLs', () => {
+    it.each([2, 3, 6])('%i UUIDs', async (parts) => {
+        const app = await build();
+        const id = Array(parts).fill('0b1c2d3e-4f50-4a61-8b72-9c83ad94be05').join('~');
+        const res = await app.inject({ method: 'GET', url: `/api/boom/key/${id}` });
+        expect([res.statusCode, res.json()]).toEqual([200, { id }]);
+        await app.close();
+    });
+});
+
+describe('receive timeout', () => {
+    it.each([[undefined, 300_000], ['60000', 60_000], ['0', 0], ['soon', 300_000]])('RECEIVE_TIMEOUT_MS=%s → %i ms', async (value, expected) => {
+        if (value === undefined) delete process.env.RECEIVE_TIMEOUT_MS;
+        else process.env.RECEIVE_TIMEOUT_MS = value;
+        const app = await build();
+        expect(app.server.requestTimeout).toBe(expected);
+        await app.close();
+    });
+});
 
 describe('health endpoints', () => {
     it('GET /health answers liveness', async () => {

@@ -909,6 +909,13 @@ describe('QueryBuilder (TypeScript)', () => {
             expect(result).toBeNull();
         });
 
+        it('should keep what matches no row, and values that are objects', () => {
+            const at = new Date();
+            for (const filter of [{ id: { in: [] } }, { OR: [] }, { at: { lte: at } }, { a: 1, id: { in: [] } }]) {
+                expect(qb.cleanFilter(filter)).toEqual(filter);
+            }
+        });
+
         it('should unwrap single-element AND/OR', () => {
             const result = qb.cleanFilter({ AND: [{ userId: 1 }] });
             expect(result).toEqual({ userId: 1 });

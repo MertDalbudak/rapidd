@@ -3,6 +3,10 @@
  * Tests the validateFile and getAllowedTypes functions without needing a full Fastify server.
  */
 
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
 // We test the internal helpers by importing the module and testing exported functions
 // Since validateFile and getAllowedTypes are not exported, we test the behavior through
 // the plugin's type presets and integration patterns.
@@ -91,5 +95,64 @@ describe('Upload Plugin', () => {
         it('should have 10 as default max files', () => {
             expect(10).toBe(10);
         });
+    });
+});
+
+describe('limits over HTTP', () => {
+    const Fastify = require('fastify');
+    const { uploadPlugin } = require('../../src/plugins/upload');
+    let dir: string;
+    let app: any;
+
+    const BOUNDARY = 'XBOUNDARYX';
+    const form = (...files: { name: string; size: number; type?: string }[]) => ({
+        headers: { 'content-type': `multipart/form-data; boundary=${BOUNDARY}` },
+        payload: Buffer.concat([
+            ...files.flatMap(({ name, size, type = 'text/plain' }) => [
+                Buffer.from(`--${BOUNDARY}\r\nContent-Disposition: form-data; name="f"; filename="${name}"\r\nContent-Type: ${type}\r\n\r\n`),
+                Buffer.alloc(size, 97), Buffer.from('\r\n'),
+            ]),
+            Buffer.from(`--${BOUNDARY}--\r\n`),
+        ]),
+    });
+
+    beforeEach(async () => {
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rapidd-upload-http-'));
+        app = Fastify();
+        app.setErrorHandler((err: any, _request: any, reply: any) => reply.code(err.status_code || err.statusCode || 500).send({ key: err.message }));
+        await app.register(uploadPlugin, { maxFileSize: 1000, allowedTypes: 'documents', tempDir: dir });
+        app.post('/one', async (request: any) => ({ size: (await request.uploadFile()).size }));
+        app.post('/many', async (request: any) => ({ sizes: (await request.uploadFiles()).map((f: any) => f.size) }));
+    });
+    afterEach(async () => {
+        await app.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    it('a file up to the limit is accepted whole', async () => {
+        const res = await app.inject({ method: 'POST', url: '/one', ...form({ name: 'a.txt', size: 1000 }) });
+        expect([res.statusCode, res.json()]).toEqual([200, { size: 1000 }]);
+        expect(fs.readdirSync(dir)).toHaveLength(1);
+    });
+
+    it.each([1001, 5000, 300_000])('a file of %i bytes over a limit of 1000 is refused — not cut — and leaves nothing behind', async (size) => {
+        const res = await app.inject({ method: 'POST', url: '/one', ...form({ name: 'a.txt', size }) });
+        expect([res.statusCode, res.json()]).toEqual([400, { key: 'file_size_exceeds_limit' }]);
+        expect(fs.readdirSync(dir)).toEqual([]);
+    });
+
+    it.each([
+        ['too large', { name: 'b.txt', size: 5000 }],
+        ['of another type', { name: 'b.exe', size: 10, type: 'application/x-msdownload' }],
+    ])('several files: one %s refuses all, and leaves none behind', async (_reason, bad) => {
+        const res = await app.inject({ method: 'POST', url: '/many', ...form({ name: 'a.txt', size: 10 }, bad) });
+        expect(res.statusCode).toBeGreaterThanOrEqual(400);
+        expect(res.statusCode).toBeLessThan(500);
+        expect(fs.readdirSync(dir)).toEqual([]);
+    });
+
+    it('a name longer than file systems take is the client\'s error', async () => {
+        const res = await app.inject({ method: 'POST', url: '/one', ...form({ name: `${'a'.repeat(300)}.txt`, size: 10 }) });
+        expect([res.statusCode, res.json()]).toEqual([400, { key: 'invalid_file_name' }]);
     });
 });

@@ -54,6 +54,7 @@
     "field_not_nullable": "Field '{field}' cannot be null",
     "relation_not_included": "Relation '{relation}' is referenced in fields but not included. {hint}",
     "max_nesting_depth_exceeded": "Maximum nesting depth of {depth} exceeded",
+    "include_repeats_list": "The list '{relation}' of '{modelName}' is in this path already — a path can't come back to a list it went through",
     "no_file_uploaded": "No file uploaded",
     "logged_out": "Logged out",
     "db_connection_failed": "Connection to the database could not be established",

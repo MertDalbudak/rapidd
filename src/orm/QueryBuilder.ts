@@ -54,8 +54,6 @@ const warnedToOneAclIncludes = new Set<string>();
 
 // Pre-compiled regex patterns for better performance
 const FILTER_PATTERNS = {
-    // Split on comma, but not inside brackets
-    FILTER_SPLIT: /,(?![^\[]*\])/,
     // ISO date format: 2024-01-01 or 2024-01-01T00:00:00
     ISO_DATE: /^\d{4}-\d{2}-\d{2}(T.*)?$/,
     // Date without time component: 2024-01-01
@@ -132,6 +130,28 @@ function writeDate(field: DMMFField, value: unknown): unknown {
     if (field.type !== 'DateTime' || typeof value !== 'string') return value;
     const day = dayRange(value, isDateColumn(field) ? 'UTC' : filterTimeZone());
     return day ? day.gte : value;
+}
+
+/**
+ * Split on the commas outside brackets: `a=1,b=[2,3]` → `a=1`, `b=[2,3]`. A comma is inside when
+ * the next bracket after it closes. One pass from the end — a regex lookahead per comma takes time
+ * quadratic in the length of a client's filter.
+ */
+function splitConditions(filter: string): string[] {
+    const parts: string[] = [];
+    let end = filter.length;
+    let inside = false;
+    for (let i = filter.length - 1; i >= 0; i--) {
+        const ch = filter[i];
+        if (ch === ']') inside = true;
+        else if (ch === '[') inside = false;
+        else if (ch === ',' && !inside) {
+            parts.push(filter.slice(i + 1, end));
+            end = i;
+        }
+    }
+    parts.push(filter.slice(0, end));
+    return parts.reverse();
 }
 
 /** `DateTime @db.Date` — a calendar day without a time */
@@ -370,17 +390,19 @@ class QueryBuilder {
         const hasGroup = topParts.some((p: string) => /^(or|and)\s*\(/i.test(p.trim()));
 
         if (hasGroup) {
+            // One count: MAX_FILTER_CONDITIONS is for the whole filter, not per group
+            const leaves = { count: 0 };
             const fragments = topParts
                 .map((p: string) => p.trim())
                 .filter((p: string) => p.length > 0)
-                .map((p: string) => this.#parseFilterExpression(p, user, 0, { count: 0 }));
+                .map((p: string) => this.#parseFilterExpression(p, user, 0, leaves));
             // Multiple top-level expressions combine with implicit AND
             return fragments.length === 1 ? fragments[0] : { AND: fragments };
         }
 
         // Legacy path — comma-separated implicit AND, flat-merged onto one object
         const result: Record<string, unknown> = {};
-        const filterParts = q.split(FILTER_PATTERNS.FILTER_SPLIT);
+        const filterParts = splitConditions(q);
 
         if (filterParts.length > MAX_FILTER_CONDITIONS) {
             throw new ErrorResponse(400, "too_many_filter_conditions", { max: MAX_FILTER_CONDITIONS, received: filterParts.length });
@@ -1239,15 +1261,14 @@ class QueryBuilder {
             const isOptionalToOne = !isListRelation && parentRelField?.isRequired === false;
 
             if ((isListRelation || isOptionalToOne) && accessFilter && typeof accessFilter === 'object') {
-                const cleanedFilter = this.cleanFilter(accessFilter);
-                const simplifiedFilter = this.#simplifyNestedFilter(cleanedFilter, parentModel, relation.object);
-                if (simplifiedFilter && typeof simplifiedFilter === 'object' && Object.keys(simplifiedFilter).length > 0) {
-                    content.where = simplifiedFilter;
+                // The related model's rule as it is — including conditions through the relation
+                // back to this parent: the parent row passed the parent's rule, not this one
+                if (Object.keys(accessFilter).length > 0) {
+                    content.where = accessFilter;
                     hasContent = true;
                 }
             } else if (!isListRelation && !isOptionalToOne && accessFilter && typeof accessFilter === 'object') {
-                const cleanedFilter = this.cleanFilter(accessFilter);
-                if (cleanedFilter && typeof cleanedFilter === 'object' && Object.keys(cleanedFilter).length > 0) {
+                if (Object.keys(accessFilter).length > 0) {
                     const warnKey = `${parentModel}.${relation.name}`;
                     if (!warnedToOneAclIncludes.has(warnKey)) {
                         warnedToOneAclIncludes.add(warnKey);
@@ -1298,15 +1319,32 @@ class QueryBuilder {
     }
 
     /**
+     * A path may not come back to a list it went through (team.items → item.team → team.items): it
+     * returns the same rows again for every row, multiplied at each turn — a few levels of it
+     * exhaust the server's memory. A list straight under itself (reports.reports) is a tree.
+     */
+    #assertNotRepeated(trail: string[], parentModel: string, relation: RelationConfig): void {
+        const step = `${parentModel}.${relation.name}`;
+        if (this.#isListRelation(parentModel, relation.name) && trail.includes(step) && trail[trail.length - 1] !== step) {
+            throw new ErrorResponse(400, "include_repeats_list", { relation: relation.name, modelName: parentModel });
+        }
+    }
+
+    /**
      * Build selective deep relationship include based on dot notation paths
      */
     #includeSelectiveDeepRelationships(
         relation: RelationConfig,
         user: any,
         deepPaths: string[],
-        parentModel: string | null = null
+        parentModel: string | null = null,
+        parentTrail: string[] = []
     ): Record<string, any> | true | null {
         const currentParent = parentModel || this.name;
+        const trail = [...parentTrail, `${currentParent}.${relation.name}`];
+        if (trail.length > MAX_NESTING_DEPTH) {
+            throw new ErrorResponse(400, "max_nesting_depth_exceeded", { depth: MAX_NESTING_DEPTH });
+        }
         const { content, denied } = this.#buildBaseIncludeContent(relation, user, currentParent);
         if (denied) return null;
         content.include = {};
@@ -1323,9 +1361,10 @@ class QueryBuilder {
                     throw new ErrorResponse(400, "relation_not_exist", { relation: relationName, modelName: relation.object });
                 }
 
+                this.#assertNotRepeated(trail, relation.object, childRelation);
                 const childPaths = (paths as string[]).filter((p: string) => p !== '');
                 const childInclude = childPaths.length > 0
-                    ? this.#includeSelectiveDeepRelationships(childRelation, user, childPaths, relation.object)
+                    ? this.#includeSelectiveDeepRelationships(childRelation, user, childPaths, relation.object, trail)
                     : this.#includeTopLevelOnly(childRelation, user, relation.object);
 
                 // Skip denied child relations
@@ -1538,8 +1577,8 @@ class QueryBuilder {
      * to Prisma's own validation — real DMMF is complete, so in production every key is
      * enforced; the passthrough only matters for partial metadata (e.g. test mocks).
      */
-    #buildSelectForModel(modelName: string, fieldPaths: string[], user: any, depth: number): Record<string, any> {
-        if (depth > MAX_NESTING_DEPTH) {
+    #buildSelectForModel(modelName: string, fieldPaths: string[], user: any, trail: string[]): Record<string, any> {
+        if (trail.length > MAX_NESTING_DEPTH) {
             throw new ErrorResponse(400, "max_nesting_depth_exceeded", { depth: MAX_NESTING_DEPTH });
         }
 
@@ -1567,6 +1606,7 @@ class QueryBuilder {
 
             const rel = modelRelations.find((r: RelationConfig) => r.name === key);
             if (rel) {
+                this.#assertNotRepeated(trail, modelName, rel);
                 // Relation requested as a leaf — include it whole, with ACL content
                 const { content, hasContent, denied } = this.#buildBaseIncludeContent(rel, user, modelName);
                 if (denied) continue;
@@ -1585,7 +1625,8 @@ class QueryBuilder {
                 const { content, denied } = this.#buildBaseIncludeContent(rel, user, modelName);
                 if (denied) continue;
 
-                const nestedSelect = this.#buildSelectForModel(rel.object, subPaths, user, depth + 1);
+                this.#assertNotRepeated(trail, modelName, rel);
+                const nestedSelect = this.#buildSelectForModel(rel.object, subPaths, user, [...trail, `${modelName}.${rel.name}`]);
                 if (Object.keys(nestedSelect).length === 0) continue; // Everything hidden by ACL
 
                 const entry: Record<string, any> = { select: nestedSelect };
@@ -1668,11 +1709,15 @@ class QueryBuilder {
         // Add top-level omit fields to exclude from selection
         const omitFields = this.omit(user);
 
-        // Add scalar fields
+        // Add scalar fields — a relation named alone (fields=id,author) is the whole relation,
+        // included under its model's rule as include=author is
         for (const field of scalars) {
-            if (!omitFields[field]) {
-                select[field] = true;
+            if (omitFields[field]) continue;
+            if (this.getRelationByName(field)) {
+                availableRelations.add(field);
+                continue;
             }
+            select[field] = true;
         }
 
         // Add relations from the include param and the fields
@@ -1680,8 +1725,8 @@ class QueryBuilder {
             const rel = this.getRelationByName(relationName);
             if (!rel) throw new ErrorResponse(400, "relation_not_exist", { relation: relationName, modelName: this.name });
 
-            // Get ACL content for this relation (where, omit)
-            const { content, denied } = this.#buildBaseIncludeContent(rel, user, this.name);
+            // Get ACL content for this relation (where, omit, row cap)
+            const { content, hasContent, denied } = this.#buildBaseIncludeContent(rel, user, this.name);
             if (denied) continue;
 
             const relationFields = relations.get(relationName);
@@ -1689,7 +1734,7 @@ class QueryBuilder {
             if (relationFields && relationFields.length > 0) {
                 // User specified specific fields for this relation — build the nested select
                 // with ACL enforced at every level (omit, denied models, access-filter where)
-                const relSelect = this.#buildSelectForModel(rel.object, relationFields, user, 1);
+                const relSelect = this.#buildSelectForModel(rel.object, relationFields, user, [`${this.name}.${relationName}`]);
                 if (Object.keys(relSelect).length === 0) {
                     // Everything requested is hidden by ACL — skip the relation entirely
                     continue;
@@ -1700,12 +1745,8 @@ class QueryBuilder {
                 if (content.take != null) entry.take = content.take;
                 select[relationName] = entry;
             } else {
-                // Relation is in include but no specific fields → include with all fields
-                if (content.where || content.omit) {
-                    select[relationName] = content;
-                } else {
-                    select[relationName] = true;
-                }
+                // No specific fields → the relation with all its fields, under its rule
+                select[relationName] = hasContent ? content : true;
             }
         }
 
@@ -2368,7 +2409,9 @@ class QueryBuilder {
     /**
      * Resolve the ACL context (hooks + evaluated filters) for a model and user.
      * Central helper for the `user && acl?.hook ? ... : fallback` boilerplate.
-     * Filters are lazy getters — only the hooks you destructure are invoked.
+     * Filters are lazy getters — only the hooks you destructure are invoked. They are the rules
+     * as acl.ts returns them: a condition that matches nothing (`{ in: [] }`, `OR: []`) must
+     * stay, or the rule would match every row.
      */
     #resolveAclContext(modelName: string, user: any): {
         modelAcl: any;
@@ -2382,16 +2425,19 @@ class QueryBuilder {
         const active = user && !isSystemUser(user);
         // eslint-disable-next-line @typescript-eslint/no-this-alias
         const self = this;
+        const rule = (filter: any): any =>
+            // `true` means no restriction, as none does
+            (filter === true || filter == null ? null : filter);
         return {
             modelAcl,
             get accessFilter() {
-                return active && modelAcl?.getAccessFilter ? self.cleanFilter(modelAcl.getAccessFilter(user)) : null;
+                return active && modelAcl?.getAccessFilter ? rule(modelAcl.getAccessFilter(user)) : null;
             },
             get updateFilter() {
-                return active && modelAcl?.getUpdateFilter ? self.cleanFilter(modelAcl.getUpdateFilter(user)) : null;
+                return active && modelAcl?.getUpdateFilter ? rule(modelAcl.getUpdateFilter(user)) : null;
             },
             get deleteFilter() {
-                return active && modelAcl?.getDeleteFilter ? self.cleanFilter(modelAcl.getDeleteFilter(user)) : null;
+                return active && modelAcl?.getDeleteFilter ? rule(modelAcl.getDeleteFilter(user)) : null;
             },
             get omitFields() {
                 if (!active || !modelAcl?.getOmitFields) return [];
@@ -2761,7 +2807,9 @@ class QueryBuilder {
     }
 
     /**
-     * Recursively clean filter object by removing undefined values and empty AND/OR arrays
+     * Recursively clean filter object by removing undefined values and empty AND arrays. Values
+     * that are objects themselves (Date, Decimal, bytes) stay, and so do empty lists: `in: []`
+     * and `OR: []` match no row — without them the filter would match every row.
      */
     cleanFilter(filter: any): any {
         if (!filter || typeof filter !== 'object') {
@@ -2769,9 +2817,11 @@ class QueryBuilder {
         }
 
         if (Array.isArray(filter)) {
-            const cleaned = filter.map((item: any) => this.cleanFilter(item)).filter((item: any) => item !== null && item !== undefined);
-            return cleaned.length > 0 ? cleaned : null;
+            return filter.map((item: any) => this.cleanFilter(item)).filter((item: any) => item !== null && item !== undefined);
         }
+
+        const prototype = Object.getPrototypeOf(filter);
+        if (prototype !== Object.prototype && prototype !== null) return filter;
 
         const cleaned: Record<string, any> = {};
         for (const key in filter) {
@@ -2789,8 +2839,8 @@ class QueryBuilder {
             if (typeof value === 'object') {
                 const cleanedValue = this.cleanFilter(value);
                 if (cleanedValue !== null && cleanedValue !== undefined) {
-                    // For AND/OR arrays, only add if they have items
-                    if ((key === 'AND' || key === 'OR') && Array.isArray(cleanedValue) && cleanedValue.length === 0) {
+                    // An empty AND holds no condition
+                    if (key === 'AND' && Array.isArray(cleanedValue) && cleanedValue.length === 0) {
                         continue;
                     }
                     cleaned[key] = cleanedValue;
@@ -2816,67 +2866,6 @@ class QueryBuilder {
      */
     #isListRelation(parentModel: string, relationName: string): boolean {
         return dmmf.isListRelation(parentModel, relationName);
-    }
-
-    /**
-     * Simplify nested filter by removing parent-referencing conditions.
-     * When including comments from a post, conditions on the parent
-     * ({post: {...}}) are already implied by the parent row and must be dropped.
-     * Parent references are matched by RELATION NAME (resolved from the child model's
-     * relations targeting the parent model), with the raw parent model name as fallback
-     * for schemas where relation and model names coincide.
-     */
-    #simplifyNestedFilter(filter: any, parentModel: string, childModel?: string): any {
-        const parentKeys = new Set<string>([parentModel]);
-        if (childModel) {
-            for (const rel of dmmf.buildRelationships(childModel)) {
-                if (rel.object === parentModel) {
-                    parentKeys.add(rel.name);
-                }
-            }
-        }
-        return this.#simplifyFilterByKeys(filter, parentKeys);
-    }
-
-    #simplifyFilterByKeys(filter: any, parentKeys: Set<string>): any {
-        if (!filter || typeof filter !== 'object') {
-            return filter;
-        }
-
-        if (Array.isArray(filter)) {
-            const simplified = filter.map((item: any) => this.#simplifyFilterByKeys(item, parentKeys)).filter((item: any) => item !== null);
-            return simplified.length > 0 ? simplified : null;
-        }
-
-        const simplified: Record<string, any> = {};
-        for (const key in filter) {
-            const value = filter[key];
-
-            // Skip filters that reference the parent (we're already in that context)
-            if (parentKeys.has(key)) {
-                continue;
-            }
-
-            // Recursively process AND/OR arrays
-            if (key === 'AND' || key === 'OR') {
-                const simplifiedArray = this.#simplifyFilterByKeys(value, parentKeys);
-                if (simplifiedArray && Array.isArray(simplifiedArray) && simplifiedArray.length > 0) {
-                    simplified[key] = simplifiedArray;
-                }
-            } else {
-                simplified[key] = value;
-            }
-        }
-
-        // If simplified filter only has one condition in an AND/OR, unwrap it
-        if (Object.keys(simplified).length === 1 && (simplified.AND || simplified.OR)) {
-            const array = simplified.AND || simplified.OR;
-            if (Array.isArray(array) && array.length === 1) {
-                return array[0];
-            }
-        }
-
-        return Object.keys(simplified).length > 0 ? simplified : null;
     }
 
     /**

@@ -1,5 +1,6 @@
 import { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
+import { listParam } from '../orm/values';
 
 /**
  * Request utilities plugin.
@@ -10,7 +11,8 @@ const requestPlugin: FastifyPluginAsync = async (fastify) => {
 
     fastify.decorateRequest('parseListQuery', function (this: FastifyRequest) {
         const query = this.query as Record<string, string>;
-        const { include = '', fields = null } = query;
+        const include = listParam(query.include ?? '');
+        const fields = listParam(query.fields ?? null);
         // ?q= is canonical; ?filter= is the documented alias
         const q: string | Record<string, any> = query.q ?? query.filter ?? {};
 

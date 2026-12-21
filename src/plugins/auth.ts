@@ -5,6 +5,7 @@ import { ErrorResponse } from '../core/errors';
 import { LanguageDict } from '../core/i18n';
 import { safeRedirectTarget, appendQuery } from '../core/origins';
 import { getAppConfig } from '../core/config';
+import { requestPath } from '../core/requestPath';
 import { anonymousUser } from '../core/user';
 import { Logger } from '../utils/Logger';
 import type { RapiddUser, AuthOptions, AuthStrategy, RouteAuthConfig } from '../types';
@@ -117,17 +118,21 @@ const authPlugin: FastifyPluginAsync<AuthPluginOptions> = async (fastify, option
         return cookieOnly ? { user: result.user } : result;
     };
 
+    /** The rate limit of 401 answers — none while rate limiting is off */
+    const unauthorized = fastify.unauthorizedLimit;
+
     // ── Request authentication ──────────────────────
     // Strategies are checked in order. Priority: route config > endpointAuthStrategy prefix
     // match > global default.
-    fastify.addHook('onRequest', async (request) => {
+    fastify.addHook('onRequest', async (request, reply) => {
         const routeAuth = (request.routeOptions?.config as any)?.auth as RouteAuthConfig | undefined;
 
         let strategies: AuthStrategy[];
         if (routeAuth?.strategies) {
             strategies = routeAuth.strategies;
         } else {
-            const matchedPrefix = sortedPrefixes.find(p => request.url.startsWith(p));
+            const path = requestPath(request.url);
+            const matchedPrefix = sortedPrefixes.find(p => path.startsWith(p));
             if (matchedPrefix) {
                 const value = endpointAuthStrategy[matchedPrefix];
                 if (value === null) {
@@ -159,7 +164,14 @@ const authPlugin: FastifyPluginAsync<AuthPluginOptions> = async (fastify, option
                 case 'basic': {
                     const h = request.headers.authorization;
                     if (h?.startsWith('Basic ')) {
-                        const user = await auth.handleBasicAuth(h.substring(6));
+                        // Too many 401s: refused before the password is checked
+                        await unauthorized?.check(request, reply);
+                        const outcome: { unavailable?: boolean } = {};
+                        const user = await auth.handleBasicAuth(h.substring(6), outcome);
+                        // Again after it: of guesses sent at once, a right one must not stand out
+                        if (user) await unauthorized?.check(request, reply);
+                        else if (outcome.unavailable) unauthorized?.skip(request);
+                        else await unauthorized?.count(request, reply);
                         result = user ? { user, sessionId: null } : null;
                     }
                     break;
@@ -188,9 +200,17 @@ const authPlugin: FastifyPluginAsync<AuthPluginOptions> = async (fastify, option
         }
     });
 
+    // Answers of the /auth routes carry tokens and users: no cache — browser, proxy, CDN — keeps them
+    fastify.addHook('onSend', async (request, reply, payload) => {
+        if (/^\/auth(\/|$)/.test(requestPath(request.url)) && !reply.hasHeader('Cache-Control')) reply.header('Cache-Control', 'no-store');
+        return payload;
+    });
+
     // ── Password login & session routes ─────────────
 
     fastify.post('/auth/login', async (request, reply) => {
+        // Without a rule of its own for failed sign-ins, the one for 401 answers holds here
+        await unauthorized?.check(request, reply);
         const result = await auth.login(request.body as { user: string; password: string; provider?: string });
         return reply.send(loginResponse(reply, result));
     });

@@ -5,9 +5,11 @@
 import { LdapProvider } from '../../src/auth/providers/LdapProvider';
 import { RedisStore } from '../../src/auth/stores/RedisStore';
 import { SessionStoreManager } from '../../src/auth/stores';
+import { RateLimiter } from '../../src/plugins/rateLimit';
 
 const run = process.env.RAPIDD_IT === '1' ? describe : describe.skip;
 jest.setTimeout(30000);
+const startedAt = Date.now();
 
 const LDAP_URL = 'ldap://127.0.0.1:51389';
 const base = { type: 'ldap' as const, url: LDAP_URL, bindDN: 'cn=admin,dc=corp,dc=example', bindPassword: 'adminpw', searchBase: 'dc=corp,dc=example' };
@@ -125,6 +127,34 @@ run('RedisStore ↔ Redis', () => {
             expect(await manager.deleteByUser('it-9')).toBe(1);
         } finally {
             await manager.destroy();
+        }
+    });
+});
+
+run('RateLimiter ↔ Redis', () => {
+    it('401 answers: looking does not count, counting does, and used up is used up', async () => {
+        const saved = process.env.REDIS_URL;
+        process.env.REDIS_URL = 'redis://127.0.0.1:56379';
+        const limiter = new RateLimiter({ rateLimits: { '401': { maxRequests: 2, windowMs: 60_000 } } });
+        try {
+            for (let i = 0; i < 50 && !(limiter as any).isRedisAvailable(); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+            expect((limiter as any).isRedisAvailable()).toBe(true);
+            const request = () => ({ ip: `it-${process.pid}-${startedAt}`, url: '/api/x', headers: {} }) as any;
+            const headers: Record<string, any> = {};
+            const reply = { header: (name: string, value: any) => { headers[name] = value; } } as any;
+
+            for (let i = 0; i < 5; i++) await limiter.checkUnauthorized(request(), reply);
+            await limiter.countUnauthorized(request(), reply);
+            await limiter.countUnauthorized(request(), reply);
+            await expect(limiter.checkUnauthorized(request(), reply)).rejects.toMatchObject({ status_code: 429 });
+            await expect(limiter.countUnauthorized(request(), reply)).rejects.toMatchObject({ status_code: 429 });
+            expect(headers['Retry-After']).toBeGreaterThan(50);
+            // Still on Redis: a script error would have fallen back to memory
+            expect((limiter as any).isRedisAvailable()).toBe(true);
+        } finally {
+            await limiter.close();
+            if (saved === undefined) delete process.env.REDIS_URL;
+            else process.env.REDIS_URL = saved;
         }
     });
 });

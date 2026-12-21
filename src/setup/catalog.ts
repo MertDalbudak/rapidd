@@ -122,6 +122,8 @@ export const SECTIONS: Section[] = [
                 help: 'The proxies in front of the API — nginx, a load balancer, Cloudflare — that may pass on the client’s IP (X-Forwarded-For). Rate limits and logs use that IP. Set it in production.' },
             { key: 'BODY_LIMIT', label: 'Max request body (bytes)', type: 'number', default: '1048576', advanced: true,
                 help: 'Largest request body in bytes — 1048576 = 1 MB, 10485760 = 10 MB. Larger bodies are rejected with 413.' },
+            { key: 'RECEIVE_TIMEOUT_MS', label: 'Receive timeout (ms)', type: 'number', default: '300000', advanced: true,
+                help: 'How long a client may take to send a request, its body included. Raise it for large uploads over slow connections; 0 sets no limit, which lets slow clients hold connections open.' },
             { key: 'REQUEST_ID_HEADER', label: 'Request id header', type: 'string', default: 'x-request-id', advanced: true,
                 help: 'Incoming header whose value becomes the request id (end-to-end correlation) — if it is 1–128 letters, digits, dots, underscores, colons or dashes; otherwise a new UUID is used.' },
         ],

@@ -1,6 +1,6 @@
 import { QueryBuilder } from './QueryBuilder';
 import { isRawOperation, rawOperationPayloads } from './nestedOperations';
-import { parseScalar } from './values';
+import { parseScalar, listParam } from './values';
 import { prisma, prismaTransaction, getAcl, dbProvider, rlsActive } from '../core/prisma';
 import { modelMiddleware } from '../core/middleware';
 import { ErrorResponse } from '../core/errors';
@@ -278,13 +278,13 @@ class Model {
     _getMany = async (opts: GetManyOptions = {}): Promise<GetManyResult> => {
         const {
             q = {},
-            include = '',
             limit = 25,
             offset = 0,
-            fields = null,
             totalResults = true,
             where: scope = {},
         } = opts;
+        const include = listParam(opts.include ?? '');
+        const fields = listParam(opts.fields ?? null);
 
         // No default sort — without an explicit sort the DB decides the order
         // (a forced id:asc breaks models without an 'id' column)
@@ -368,6 +368,9 @@ class Model {
      * 404 when it doesn't exist, 403 when it exists outside the user's access filter
      */
     _get = async (id: string | number | Record<string, any>, include: string | Record<string, any> = '', options: Record<string, any> = {}, fields: string | null = null): Promise<any> => {
+        include = listParam(include);
+        fields = listParam(fields);
+
         // Execute before middleware
         const beforeCtx = await this._executeMiddleware('before', 'get', { id, include, options, fields });
 
@@ -416,6 +419,7 @@ class Model {
      * include object (code) passes through.
      */
     #writeInclude(include: unknown): Record<string, any> | undefined {
+        include = listParam(include);
         if (typeof include === 'string') {
             if (include.trim() === '') return undefined;
             const clause = this.include(include);

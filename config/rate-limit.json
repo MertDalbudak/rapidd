@@ -11,5 +11,9 @@
     "/api": {
         "maxRequests": 1000,
         "windowMs": 60000
+    },
+    "401": {
+        "maxRequests": 100,
+        "windowMs": 900000
     }
 }
