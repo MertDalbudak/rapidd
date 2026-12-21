@@ -55,6 +55,7 @@
     "field_not_nullable": "Поле '{field}' не может быть пустым",
     "relation_not_included": "Связь '{relation}' указана в полях, но не включена. {hint}",
     "max_nesting_depth_exceeded": "Превышена максимальная глубина вложенности {depth}",
+    "include_repeats_list": "Список '{relation}' модели '{modelName}' уже есть в этом пути — путь не может вернуться к уже пройденному списку",
     "no_file_uploaded": "Файл не загружен",
     "logged_out": "Выход выполнен",
     "db_connection_failed": "Не удалось установить соединение с базой данных",

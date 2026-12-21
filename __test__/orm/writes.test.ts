@@ -987,3 +987,114 @@ describe('an upsert\'s nested creates must be new rows too', () => {
         });
     });
 });
+
+describe('access rules reach related rows as acl.ts returns them', () => {
+    const now = new Date('2026-01-01T00:00:00Z');
+    // Rules that match no row, or compare with a value that is an object
+    const rules: [string, Record<string, any>][] = [
+        ['an empty list: { in: [] } matches nothing', { itemId: { in: [] } }],
+        ['no alternatives: { OR: [] } matches nothing', { OR: [] }],
+        ['a Date', { at: { lte: now } }],
+        ['a Date next to another condition', { label: 'x', at: { lte: now } }],
+        ['a Decimal', { price: { lt: new (class Decimal { constructor(public d: number[]) {} })([5]) } }],
+        ['bytes', { digest: { equals: Buffer.from('ab') } }],
+        ['a rule nested in AND', { AND: [{ itemId: { in: [] } }] }],
+    ];
+
+    it.each(rules)('include — %s', async (_name, rule) => {
+        mockAcl.model.Tag = { getAccessFilter: () => rule };
+        await new Model('Item', { user }).getMany({ include: 'tags' });
+        expect(mockDelegates.Item.findMany.mock.calls[0][0].include.tags.where).toEqual(rule);
+    });
+
+    it.each(rules)('fields — %s', async (_name, rule) => {
+        mockAcl.model.Tag = { getAccessFilter: () => rule };
+        await new Model('Item', { user }).getMany({ fields: 'id,tags.label' });
+        expect(mockDelegates.Item.findMany.mock.calls[0][0].select.tags.where).toEqual(rule);
+    });
+
+    it.each(rules)('filter through the relation — %s', async (_name, rule) => {
+        mockAcl.model.Tag = { getAccessFilter: () => rule };
+        await new Model('Item', { user }).getMany({ q: 'tags.label=a' });
+        expect(mockDelegates.Item.findMany.mock.calls[0][0].where.tags.some.AND).toEqual([rule]);
+    });
+
+    it.each(rules)('nested update, link and delete — %s', async (_name, rule) => {
+        mockAcl.model.Tag = { getAccessFilter: () => rule, getUpdateFilter: () => rule, getDeleteFilter: () => rule, canCreate: () => false };
+        await new Model('Item', { user }).update(1, { tags: [{ id: 5, label: 'b' }] });
+        await new Model('Item', { user }).update(1, { tags: { connect: [{ id: 5 }] } });
+        await new Model('Item', { user }).update(1, { tags: { deleteMany: {} } });
+        const [update, connect, remove] = mockDelegates.Item.update.mock.calls.map(([args]: any) => args.data.tags);
+        expect(update.update[0].where).toEqual({ id: 5, AND: [rule] });
+        expect(connect.connect[0]).toEqual({ id: 5, AND: [rule, rule] });
+        expect(remove.deleteMany).toEqual(rule);
+    });
+});
+
+describe('limits on what one request may ask for', () => {
+    it.each([
+        ['tags.item.tags', 'Item'], ['tags.item.tags.item', 'Item'], ['item.tags.item.tags', 'Tag'],
+        ['orders.shop.orders', 'Shop'], ['reports.manager.reports', 'Employee'],
+    ])('a path can\'t come back to a list it went through — %s', async (path, model) => {
+        const refused = { status_code: 400, message: 'include_repeats_list' };
+        await expect(new Model(model, { user }).getMany({ include: path })).rejects.toMatchObject(refused);
+        await expect(new Model(model, { user }).getMany({ fields: `id,${path}` })).rejects.toMatchObject(refused);
+        await expect(new Model(model, { user }).getMany({ fields: `id,${path}.id` })).rejects.toMatchObject(refused);
+        expect(mockDelegate(model).findMany).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['orders.lines', 'Shop'], ['orders.customer.orders', 'Shop'], ['tags.item', 'Item'], ['item.tags', 'Tag'],
+        ['shop.orders,customer.orders', 'Order'], ['reports.reports.reports', 'Employee'], ['manager.reports', 'Employee'],
+    ])('other paths load — %s', async (path, model) => {
+        await expect(new Model(model, { user }).getMany({ include: path })).resolves.toBeDefined();
+        await expect(new Model(model, { user }).getMany({ fields: path.split(',').map((p) => `${p}.id`).join(',') })).resolves.toBeDefined();
+    });
+
+    it('include is bounded in depth, as fields is', async () => {
+        const reports = (levels: number) => Array(levels).fill('reports').join('.');
+        await expect(new Model('Employee', { user }).getMany({ include: reports(10) })).resolves.toBeDefined();
+        for (const levels of [12, 2000]) {
+            await expect(new Model('Employee', { user }).getMany({ include: reports(levels) }))
+                .rejects.toMatchObject({ status_code: 400, message: 'max_nesting_depth_exceeded' });
+        }
+    });
+
+    it('MAX_FILTER_CONDITIONS counts the whole filter, not each group', () => {
+        const groups = (n: number) => Array.from({ length: n }, () => 'OR(qty=1,qty=2)').join(',');
+        expect(() => new QueryBuilder('Item').filter(groups(50))).not.toThrow();
+        expect(() => new QueryBuilder('Item').filter(groups(51))).toThrow(expect.objectContaining({ message: 'too_many_filter_conditions' }));
+    });
+
+    it('conditions are split outside brackets', () => {
+        expect(new QueryBuilder('Item').filter('id=[1,2],qty=3,name=[a,b]')).toEqual({ id: { in: [1, 2] }, qty: { equals: 3 }, name: { in: ['a', 'b'] } });
+    });
+
+    it('a long filter is refused in linear time', () => {
+        const started = performance.now();
+        expect(() => new QueryBuilder('Item').filter(','.repeat(200_000))).toThrow(expect.objectContaining({ message: 'too_many_filter_conditions' }));
+        // Quadratic, this took about 15 seconds
+        expect(performance.now() - started).toBeLessThan(1000);
+    });
+});
+
+describe('repeated query parameters are one list', () => {
+    it('?fields=id&fields=name, ?include=a&include=b — on lists, single records and writes', async () => {
+        mockDelegate('Order').findUnique.mockResolvedValue({ id: 1 });
+        const repeated = (...values: string[]) => values as unknown as string;
+        const orders = new Model('Order', { user });
+
+        await orders.getMany({ fields: repeated('id', 'shop_id') });
+        await orders.getMany({ include: repeated('shop', 'customer') });
+        await orders.get(1, repeated('shop', 'customer'));
+        await orders.get(1, undefined, {}, repeated('id', 'shop_id'));
+        await orders.update(1, { customer_id: 2 }, { include: repeated('shop', 'customer') });
+
+        const { findMany, findUnique, update } = mockDelegates.Order;
+        expect(findMany.mock.calls[0][0].select).toEqual({ id: true, shop_id: true });
+        expect(Object.keys(findMany.mock.calls[1][0].include)).toEqual(['shop', 'customer']);
+        expect(Object.keys(findUnique.mock.calls[0][0].include)).toEqual(['shop', 'customer']);
+        expect(findUnique.mock.calls[1][0].select).toEqual({ id: true, shop_id: true });
+        expect(Object.keys(update.mock.calls[0][0].include)).toEqual(['shop', 'customer']);
+    });
+});

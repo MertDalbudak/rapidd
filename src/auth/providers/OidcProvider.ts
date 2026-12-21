@@ -194,7 +194,7 @@ export class OidcProvider implements AuthProvider {
                 if (jwk.kty !== 'RSA' && jwk.kty !== 'EC') return;
                 try {
                     const key = (jwk.n || jwk.x)
-                        ? crypto.createPublicKey({ key: jwk as crypto.JsonWebKey, format: 'jwk' })
+                        ? crypto.createPublicKey({ key: jwk as crypto.JsonWebKeyInput['key'], format: 'jwk' })
                         : new crypto.X509Certificate(`-----BEGIN CERTIFICATE-----\n${jwk.x5c?.[0]}\n-----END CERTIFICATE-----`).publicKey;
                     keys.set(jwk.kid ?? `#${index}`, key);
                 } catch {

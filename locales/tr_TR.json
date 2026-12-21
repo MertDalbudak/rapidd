@@ -55,6 +55,7 @@
     "field_not_nullable": "'{field}' alanı null olamaz",
     "relation_not_included": "'{relation}' ilişkisi alanlarda referans ediliyor ancak dahil edilmemiş. {hint}",
     "max_nesting_depth_exceeded": "Maksimum iç içe geçme derinliği {depth} aşıldı",
+    "include_repeats_list": "'{modelName}' modelinin '{relation}' listesi bu yolda zaten var — bir yol, geçtiği bir listeye geri dönemez",
     "no_file_uploaded": "Dosya yüklenmedi",
     "logged_out": "Çıkış yapıldı",
     "db_connection_failed": "Veritabanına bağlantı kurulamadı",

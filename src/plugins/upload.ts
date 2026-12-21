@@ -1,6 +1,7 @@
 import fp from 'fastify-plugin';
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { createWriteStream, mkdirSync, existsSync } from 'fs';
+import { rm } from 'fs/promises';
 import { pipeline } from 'stream/promises';
 import { Transform } from 'stream';
 import { randomUUID } from 'crypto';
@@ -70,6 +71,8 @@ const TYPE_PRESETS: Record<string, AllowedType[]> = {
 const DEFAULT_MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 const DEFAULT_MAX_FILES = 10;
 const DEFAULT_TEMP_DIR = path.join(process.cwd(), 'temp', 'uploads');
+/** File systems take 255 bytes; the temp file's name starts with a UUID */
+const MAX_FILE_NAME_BYTES = 200;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -87,7 +90,8 @@ function validateFile(
     file: { mimetype: string; filename: string },
     allowedTypes: AllowedType[]
 ): { valid: boolean; errorKey?: string; errorData?: Record<string, unknown> } {
-    if (file.filename.includes('..') || file.filename.includes('/') || file.filename.includes('\\')) {
+    if (file.filename.includes('..') || file.filename.includes('/') || file.filename.includes('\\')
+        || file.filename.includes('\0') || Buffer.byteLength(file.filename) > MAX_FILE_NAME_BYTES) {
         return { valid: false, errorKey: 'invalid_file_name' };
     }
 
@@ -109,13 +113,16 @@ function validateFile(
     return { valid: true };
 }
 
+const fileTooLarge = (maxSize: number): ErrorResponse =>
+    new ErrorResponse(400, 'file_size_exceeds_limit', { limit: Math.round(maxSize / 1024 / 1024 * 100) / 100 });
+
 function createSizeTracker(maxSize: number): { tracker: Transform; getSize: () => number } {
     let size = 0;
     const tracker = new Transform({
         transform(chunk, encoding, callback) {
             size += chunk.length;
             if (size > maxSize) {
-                callback(new ErrorResponse(400, 'file_size_exceeds_limit', { limit: Math.round(maxSize / 1024 / 1024) }));
+                callback(fileTooLarge(maxSize));
                 return;
             }
             callback(null, chunk);
@@ -138,7 +145,15 @@ async function saveToTemp(
     const writeStream = createWriteStream(tempPath);
     const { tracker, getSize } = createSizeTracker(maxSize);
 
-    await pipeline(stream, tracker, writeStream);
+    try {
+        await pipeline(stream, tracker, writeStream);
+        // The parser cuts a file at the limit and ends the stream normally
+        if ((stream as { truncated?: boolean }).truncated) throw fileTooLarge(maxSize);
+    } catch (err) {
+        // Too large, or the client went away: nobody gets this file's path — don't leave it behind
+        await rm(tempPath, { force: true }).catch(() => undefined);
+        throw err;
+    }
 
     return { tempPath, size: getSize() };
 }
@@ -264,27 +279,33 @@ async function uploadPluginImpl(
             const files: UploadedFile[] = [];
             const parts = (request as any).files();
 
-            for await (const part of parts) {
-                if (part.type !== 'file') continue;
+            try {
+                for await (const part of parts) {
+                    if (part.type !== 'file') continue;
 
-                const validation = validateFile(part, allowedTypes);
-                if (!validation.valid) {
-                    throw new ErrorResponse(400, validation.errorKey!, validation.errorData);
+                    const validation = validateFile(part, allowedTypes);
+                    if (!validation.valid) {
+                        throw new ErrorResponse(400, validation.errorKey!, validation.errorData);
+                    }
+
+                    const { tempPath, size } = await saveToTemp(part.file, tempDir, part.filename, maxFileSize);
+                    const ext = path.extname(part.filename);
+
+                    files.push({
+                        fieldname: part.fieldname,
+                        filename: path.basename(tempPath),
+                        originalName: part.filename,
+                        mimetype: part.mimetype,
+                        size,
+                        tempPath,
+                        extension: ext,
+                        saveTo: createSaveToFn(tempPath, ext, preserveExtension)
+                    });
                 }
-
-                const { tempPath, size } = await saveToTemp(part.file, tempDir, part.filename, maxFileSize);
-                const ext = path.extname(part.filename);
-
-                files.push({
-                    fieldname: part.fieldname,
-                    filename: path.basename(tempPath),
-                    originalName: part.filename,
-                    mimetype: part.mimetype,
-                    size,
-                    tempPath,
-                    extension: ext,
-                    saveTo: createSaveToFn(tempPath, ext, preserveExtension)
-                });
+            } catch (err) {
+                // One file refused, all refused: the caller gets none of them
+                await Promise.all(files.map((file) => rm(file.tempPath, { force: true }).catch(() => undefined)));
+                throw err;
             }
 
             return files;

@@ -424,6 +424,25 @@ describe('ApiClient', () => {
 
     // ── Robustness ───────────────────────────────────────────
 
+    describe('path parameters', () => {
+        const services = { S: { hostname: 'api.example.com', endpoints: { get: { path: '/users/{{id}}/files/{{file}}' } } } };
+        beforeEach(() => {
+            jest.spyOn(require('../../src/core/config'), 'getAppConfig').mockReturnValue({ services });
+            mockFetch.mockResolvedValue({ ok: true, status: 200, headers: new Headers({ 'content-type': 'application/json' }), json: async () => ({}) });
+        });
+        afterEach(() => jest.restoreAllMocks());
+
+        it.each(['.', '..'])('%p would climb to another endpoint — refused before any request', async (id) => {
+            await expect(ApiClient.call('S', 'get', { params: { id, file: 'a' } })).rejects.toThrow('Invalid path parameter: id');
+            expect(mockFetch).not.toHaveBeenCalled();
+        });
+
+        it('other values stay within their segment', async () => {
+            await ApiClient.call('S', 'get', { params: { id: '../admin', file: '...' } });
+            expect(mockFetch.mock.calls[0][0]).toBe('https://api.example.com/users/..%2Fadmin/files/...');
+        });
+    });
+
     describe('robustness', () => {
         const respond = (status: number, body: string, headers: Record<string, string> = { 'content-type': 'application/json' }) => ({
             ok: status < 400, status, headers: new Headers(headers), text: () => Promise.resolve(body),

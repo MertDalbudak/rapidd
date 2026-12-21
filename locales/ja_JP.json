@@ -55,6 +55,7 @@
     "field_not_nullable": "フィールド'{field}'はnullにできません",
     "relation_not_included": "リレーション'{relation}'はフィールドで参照されていますが、含まれていません。{hint}",
     "max_nesting_depth_exceeded": "最大ネスト深度{depth}を超えました",
+    "include_repeats_list": "「{modelName}」のリスト「{relation}」はこのパスにすでに含まれています。通過済みのリストに戻ることはできません",
     "no_file_uploaded": "ファイルがアップロードされていません",
     "logged_out": "ログアウトしました",
     "db_connection_failed": "データベースへの接続を確立できませんでした",

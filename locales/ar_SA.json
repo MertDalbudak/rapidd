@@ -55,6 +55,7 @@
     "field_not_nullable": "الحقل '{field}' لا يمكن أن يكون فارغاً",
     "relation_not_included": "العلاقة '{relation}' مُشار إليها في الحقول لكنها غير مُضمّنة. {hint}",
     "max_nesting_depth_exceeded": "تم تجاوز أقصى عمق تداخل وهو {depth}",
+    "include_repeats_list": "القائمة '{relation}' الخاصة بـ '{modelName}' موجودة بالفعل في هذا المسار — لا يمكن للمسار العودة إلى قائمة مرّ بها",
     "no_file_uploaded": "لم يتم رفع أي ملف",
     "logged_out": "تم تسجيل الخروج",
     "db_connection_failed": "تعذر إنشاء اتصال بقاعدة البيانات",

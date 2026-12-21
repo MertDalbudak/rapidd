@@ -125,6 +125,38 @@ in their own table, in directory groups or as flags all work the same way.
   A `retries` count passed in code wins over both.
 
 ### Security
+- **Access rules that match nothing, or compare with a date, were dropped for related rows** (all
+  earlier versions). `{ team_id: { in: user.team_ids } }` with an empty list, `OR: []` and
+  conditions on a `Date`, `Decimal` or bytes held for `GET /items` — but vanished where the model
+  was reached through another: `GET /teams?include=items` gave a user of no team every item, and
+  relation filters, links and nested updates and deletes went through as well. Related rows are
+  now held to the rule as `acl.ts` returns it.
+- **One request could exhaust the server's memory**: `?include=items.team.items.team.items`
+  returns the same rows again for every row. An include (or `fields=`) path can no longer come
+  back to a list it went through (400 `include_repeats_list`; a list straight under itself, as
+  `reports.reports`, is a tree and loads), and is at most 10 levels deep.
+- **The sign-in rate limit could be skipped** by writing the path differently —
+  `POST /auth/login#x`, `POST http://any/auth/login` — which the router takes to the same handler.
+  Rate limits and `endpointAuthStrategy` (which `%`-encoding got around too) now read the path as
+  the router does. IPv6 clients are counted by their /64 network, not by address.
+- **Uploads over `maxFileSize` were cut at the limit and accepted** by `request.uploadFile()`. They
+  are refused (400 `file_size_exceeds_limit`), as documented. A refused or aborted upload no longer
+  leaves its temp file behind — nor, in `uploadFiles()`, those of the files before it.
+- ApiClient refuses `.` and `..` as path parameters: the URL resolves them, so a client's value
+  reached another endpoint of the service.
+- A client may take 5 minutes to send a request (`RECEIVE_TIMEOUT_MS`): Fastify turns Node's limit
+  off, so slow senders held connections for good.
+- A long `q=` took time quadratic in its length to split; `MAX_FILTER_CONDITIONS` counted each
+  top-level group by itself. Both hold for the whole filter now.
+- `/auth/*` answers carry `Cache-Control: no-store`. `.env.example` no longer sets a `COOKIE_SECRET`
+  everybody knows — production warns when it is still in use.
+- **Passwords could be guessed through Basic authentication at the speed of the path's limit** — 1,000
+  a minute under the shipped `/api` rule. 401 answers have a rule of their own now, `"401"` in
+  `config/rate-limit.json` (100 per 15 minutes and client, also without the entry): used up,
+  Basic credentials get a 429 before the password is checked, and what would be a 401 is a 429.
+  Valid sessions are not affected; `/auth/login` keeps its own rule. See the Rate-Limiting wiki.
+- Dependencies updated: fixes advisories in `@fastify/static`, `glob`, `minimatch`, `fast-uri`,
+  `semver` and `cross-spawn`. `@fastify/static` 11 no longer serves dotfiles below `/static/`.
 - **A relation named alone in `fields=` skipped its model's access rule.** `?fields=id,author`
   returned the author row whole — password hashes and other omitted fields included — and lists
   without their row filter or the include row cap. It now comes under the rule as
@@ -167,6 +199,9 @@ in their own table, in directory groups or as flags all work the same way.
   header is gone, and a variable read from any header is flagged — clients choose its value.
 
 ### Fixed
+- A composite key longer than 100 characters in a URL — three UUIDs, `a~b~c` — answered 414.
+- A repeated `?fields=a&fields=b` answered 500 and a repeated `?include=` was ignored: both are read
+  as one list.
 - **Keys and links that assumed a column `id`:**
   - A model identified by `@unique` / `@@unique` alone (`prisma db pull` makes them from tables
     with a unique index but no primary key) was looked up by a column `id` — get, update,

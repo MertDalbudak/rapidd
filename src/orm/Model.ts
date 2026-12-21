@@ -1,6 +1,6 @@
 import { QueryBuilder } from './QueryBuilder';
 import { isRawOperation, rawOperationPayloads } from './nestedOperations';
-import { parseScalar, keyText } from './values';
+import { parseScalar, keyText, listParam } from './values';
 import { prisma, prismaTransaction, getAcl, dbProvider, rlsActive } from '../core/prisma';
 import { modelMiddleware } from '../core/middleware';
 import { guardAclFilter } from '../core/acl';
@@ -314,13 +314,13 @@ class Model {
     _getMany = async (opts: GetManyOptions = {}): Promise<GetManyResult> => {
         const {
             q = {},
-            include = '',
             limit = 25,
             offset = 0,
-            fields = null,
             totalResults = true,
             where: scope = {},
         } = opts;
+        const include = listParam(opts.include ?? '');
+        const fields = listParam(opts.fields ?? null);
 
         // Without a sort, rows come by the model's key (see #keyOrder); with one, the key breaks ties
         const sortBy = typeof opts.sortBy === 'string' && opts.sortBy.trim() !== '' ? opts.sortBy.trim() : null;
@@ -403,6 +403,9 @@ class Model {
      * 404 when it doesn't exist, 403 when it exists outside the user's access filter
      */
     _get = async (id: string | number | Record<string, any>, include: string | Record<string, any> = '', options: Record<string, any> = {}, fields: string | null = null): Promise<any> => {
+        include = listParam(include);
+        fields = listParam(fields);
+
         // Execute before middleware
         const beforeCtx = await this._executeMiddleware('before', 'get', { id, include, options, fields });
 
@@ -451,6 +454,7 @@ class Model {
      * include object (code) passes through.
      */
     #writeInclude(include: unknown): Record<string, any> | undefined {
+        include = listParam(include);
         if (typeof include === 'string') {
             if (include.trim() === '') return undefined;
             const clause = this.include(include);

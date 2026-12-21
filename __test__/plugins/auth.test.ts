@@ -425,6 +425,27 @@ describe('SAML browser login', () => {
     });
 });
 
+describe('endpointAuthStrategy', () => {
+    it('holds for every spelling of a path, and /auth answers are not cached', async () => {
+        jest.spyOn(require('../../src/core/config'), 'getAppConfig').mockReturnValue({ endpointAuthStrategy: { '/private': 'cookie' } });
+        const { app } = await buildApp();
+        try {
+            const login = await app.inject({ method: 'POST', url: '/auth/login', payload: { user: 'alice@example.com', password: PASSWORD } });
+            expect(login.headers['cache-control']).toBe('no-store');
+            const headers = { authorization: `Bearer ${login.json().accessToken}` };
+            // Bearer tokens are not taken here — nor when the path is written another way
+            for (const url of ['/private', '/%70rivate', '/private?x=1']) {
+                const res = await app.inject({ method: 'GET', url, headers });
+                expect([res.statusCode, res.json().user]).toEqual([200, null]);
+                expect(res.headers['cache-control']).toBeUndefined();
+            }
+        } finally {
+            await app.close();
+            jest.restoreAllMocks();
+        }
+    });
+});
+
 describe('cookie secret edge cases', () => {
     it('an empty COOKIE_SECRET falls back to unsigned cookies instead of failing every request', async () => {
         const { app } = await buildApp({ strategies: ['cookie'] }, '');

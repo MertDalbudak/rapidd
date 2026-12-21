@@ -60,6 +60,12 @@ const REQUEST_ID_HEADER = (process.env.REQUEST_ID_HEADER || 'x-request-id').toLo
 /** Incoming ids are reused for end-to-end correlation — but only when they are log-safe */
 const VALID_REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
+/** RECEIVE_TIMEOUT_MS: how long a client may take to send a request — Node's default, 5 minutes; 0 = no limit */
+function receiveTimeout(): number {
+    const value = Number(process.env.RECEIVE_TIMEOUT_MS || NaN);
+    return Number.isInteger(value) && value >= 0 ? value : 300_000;
+}
+
 const shuttingDown = new WeakSet<FastifyInstance>();
 
 /** Make readiness fail while the server drains (called by startServer on SIGTERM/SIGINT) */
@@ -128,12 +134,17 @@ export async function buildApp(options: RapiddOptions = {}): Promise<FastifyInst
             return typeof incoming === 'string' && VALID_REQUEST_ID.test(incoming) ? incoming : randomUUID();
         },
         ...(process.env.BODY_LIMIT ? { bodyLimit: parseInt(process.env.BODY_LIMIT, 10) } : {}),
+        // Fastify turns Node's own limit (5 minutes) off: a client sending its body byte by byte
+        // would hold the connection for good
+        requestTimeout: receiveTimeout(),
         // Graceful close: Fastify's default ('idle') ends up calling closeAllConnections(),
         // which destroys IN-FLIGHT requests too. With false, Node's server.close() closes idle
         // keep-alive sockets and waits for running requests; startServer() bounds the wait.
         forceCloseConnections: false,
         routerOptions: {
             caseSensitive: true,
+            // Fastify's 100 characters are too few for a composite key: three UUIDs (a~b~c) take 110
+            maxParamLength: 1024,
         },
     });
 
@@ -189,6 +200,10 @@ export async function buildApp(options: RapiddOptions = {}): Promise<FastifyInst
     const cookieSecure = production;
     if (cookieSameSite === 'none' && !cookieSecure) {
         Logger.warn('COOKIE_SAME_SITE=none requires Secure cookies — browsers will reject these cookies outside production');
+    }
+
+    if (production && process.env.COOKIE_SECRET === 'your-cookie-secret-here') {
+        Logger.warn('COOKIE_SECRET is the placeholder of an older .env.example — anyone can sign cookies with it. Set 32+ random characters.');
     }
 
     await app.register(fastifyCookie, {

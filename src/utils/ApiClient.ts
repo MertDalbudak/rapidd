@@ -133,6 +133,11 @@ function resolvePath(template: string, params: Record<string, string> = {}): str
         if (!(trimmed in params)) {
             throw new Error(`Missing path parameter: ${trimmed}`);
         }
+        // URL parsing resolves "." and ".." — also percent-encoded: a value from a client would
+        // reach another endpoint of the service (/users/{{id}} with "..")
+        if (/^\.{1,2}$/.test(String(params[trimmed]))) {
+            throw new Error(`Invalid path parameter: ${trimmed}`);
+        }
         return encodeURIComponent(params[trimmed]);
     });
 }

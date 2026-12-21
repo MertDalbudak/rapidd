@@ -1,9 +1,11 @@
 import { FastifyPluginAsync, FastifyRequest, FastifyReply } from 'fastify';
 import fp from 'fastify-plugin';
 import { randomUUID } from 'crypto';
+import { isIPv6 } from 'net';
 import type Redis from 'ioredis';
 import { createRedisClient, isRedisConfigured } from '../core/redis';
 import { ErrorResponse } from '../core/errors';
+import { requestPath } from '../core/requestPath';
 import type { RateLimitPathConfig, RateLimitResult } from '../types';
 
 /** Reconnect backoff cap. Reconnects never stop: a long Redis outage must not leave the
@@ -16,6 +18,17 @@ const REDIS_MAX_TIMEOUT = 1000 * 10;
  * by spreading requests across endpoints.
  */
 const DEFAULT_SCOPE = '*';
+
+/**
+ * The key of the rule for 401 answers in `config/rate-limit.json` — no path: it counts failed Basic
+ * authentication and every other request answered 401, whatever its path, on top of the path's
+ * own limit. A path with a failures-only rule of its own (`/auth/login`) keeps to that one.
+ */
+export const UNAUTHORIZED_RULE = '401';
+const UNAUTHORIZED_DEFAULT: RateLimitPathConfig = { maxRequests: 100, windowMs: 15 * 60 * 1000 };
+
+/** Marks a request the 401 rule has dealt with. */
+const COUNTED = Symbol('rapidd.rateLimitUnauthorized');
 
 /** Per-request refund ticket, consumed by the onResponse hook. */
 const REFUND = Symbol('rapidd.rateLimitRefund');
@@ -31,6 +44,23 @@ interface RateLimiterOptions {
     maxRequests?: number;
     /** Inject path configs directly instead of reading `config/rate-limit.json` (tests). */
     rateLimits?: Record<string, RateLimitPathConfig>;
+}
+
+/**
+ * What a client is counted by: its IPv4 address, or its IPv6 /64 network. One IPv6 connection
+ * gets a /64 — 2^64 addresses — so a limit per address would be none at all.
+ */
+export function clientKey(ip: string): string {
+    const address = ip.split('%')[0];
+    // An IPv4 address (also in IPv6 notation, ::ffff:1.2.3.4) is one client
+    if (!isIPv6(address) || address.includes('.')) return ip;
+    const [head, tail] = address.split('::');
+    const groups = head ? head.split(':') : [];
+    if (tail !== undefined) {
+        const rest = tail ? tail.split(':') : [];
+        groups.push(...Array(8 - groups.length - rest.length).fill('0'), ...rest);
+    }
+    return `${groups.slice(0, 4).map((group) => parseInt(group, 16).toString(16)).join(':')}::/64`;
 }
 
 class RateLimiter {
@@ -60,7 +90,7 @@ class RateLimiter {
         }
 
         // Longest first, so /api/v1/upload wins over /api for /api/v1/upload.
-        this.scopeKeys = Object.keys(this.rateLimits).sort((a, b) => b.length - a.length);
+        this.scopeKeys = Object.keys(this.rateLimits).filter((key) => key !== UNAUTHORIZED_RULE).sort((a, b) => b.length - a.length);
 
         // Always present: Redis may be configured but not yet ready, and requests
         // arriving in that window are served from memory.
@@ -150,64 +180,19 @@ class RateLimiter {
         reply.header('X-RateLimit-Reset', Math.ceil(reset / 1000));
     }
 
-    /**
-     * The path to match scopes against.
-     *
-     * Fastify percent-decodes before routing, so `/api/v1/log%69n` reaches the
-     * `/api/v1/login` handler. Matching the raw URL would let an attacker encode one
-     * character to miss a strict scope and land in a looser one — a real bypass of a
-     * login limit. Decoding once mirrors what the router did (a double-encoded
-     * `%2569` stays `%69` here and 404s there, so the two views agree).
-     */
-    private normalizePath(url: string): string {
-        const raw = url.split('?')[0];
-        try {
-            return decodeURIComponent(raw);
-        } catch {
-            return raw; // malformed encoding — Fastify rejects it anyway
-        }
-    }
-
     async checkLimit(request: FastifyRequest, reply: FastifyReply): Promise<void> {
-        const reqPath = this.normalizePath(request.url);
+        const reqPath = requestPath(request.url);
         const { config: pathConfig, scope } = this.resolveScope(reqPath);
-        const key = `${request.ip} - ${scope}`;
-        const now = Date.now();
+        const key = `${clientKey(request.ip)} - ${scope}`;
 
         // ?? not ||: a configured 0 means "allow nothing", not "use the default".
         const windowMs = pathConfig.windowMs ?? this.defaultWindowMs;
         const maxRequests = pathConfig.maxRequests ?? this.defaultMaxRequests;
 
-        let result: RateLimitResult;
-        let store: 'redis' | 'memory';
-
-        if (this.isRedisAvailable()) {
-            try {
-                result = await this.checkRateLimitRedis(key, windowMs, maxRequests);
-                store = 'redis';
-            } catch {
-                // A Redis blip (failover, MISCONF, partition) rejects in-flight EVALs even
-                // though status was 'ready' when we checked. Serving the request from memory
-                // degrades the limit to per-process; letting the rejection escape would 500
-                // an otherwise fine request.
-                this.fallbackToMemory();
-                result = this.checkRateLimitMemory(key, windowMs, maxRequests, now);
-                store = 'memory';
-            }
-        } else {
-            result = this.checkRateLimitMemory(key, windowMs, maxRequests, now);
-            store = 'memory';
-        }
+        const { result, store } = await this.consume(key, windowMs, maxRequests);
 
         this.setRateLimitHeaders(reply, maxRequests, result.count, result.resetTime);
-
-        if (!result.allowed) {
-            // Tells the client how long to back off. Delta-seconds (RFC 9110) rather than a
-            // date, so it can't be misread across a clock difference. At least 1: a 0 would
-            // invite an immediate retry that is certain to be rejected again.
-            reply.header('Retry-After', Math.max(1, Math.ceil(result.retryAfterMs / 1000)));
-            throw new ErrorResponse(429, 'rate_limit_exceeded');
-        }
+        if (!result.allowed) this.refuse(reply, result);
 
         // Every request is counted up front — that's what bounds a burst of in-flight
         // requests. Under ignoreSuccessfulRequests the successful ones are handed back
@@ -215,6 +200,71 @@ class RateLimiter {
         if (pathConfig.ignoreSuccessfulRequests && result.token) {
             (request as any)[REFUND] = { key, token: result.token, store } satisfies RefundTicket;
         }
+    }
+
+    /** Count one request against a budget — or, with `peek`, only look whether one is left. */
+    private async consume(key: string, windowMs: number, maxRequests: number, peek = false): Promise<{ result: RateLimitResult; store: 'redis' | 'memory' }> {
+        if (this.isRedisAvailable()) {
+            try {
+                return { result: await this.checkRateLimitRedis(key, windowMs, maxRequests, peek), store: 'redis' };
+            } catch {
+                // A Redis blip (failover, MISCONF, partition) rejects in-flight EVALs even
+                // though status was 'ready' when we checked. Serving the request from memory
+                // degrades the limit to per-process; letting the rejection escape would 500
+                // an otherwise fine request.
+                this.fallbackToMemory();
+            }
+        }
+        return { result: this.checkRateLimitMemory(key, windowMs, maxRequests, Date.now(), peek), store: 'memory' };
+    }
+
+    private refuse(reply: FastifyReply, result: RateLimitResult): never {
+        // Tells the client how long to back off. Delta-seconds (RFC 9110) rather than a
+        // date, so it can't be misread across a clock difference. At least 1: a 0 would
+        // invite an immediate retry that is certain to be rejected again.
+        reply.header('Retry-After', Math.max(1, Math.ceil(result.retryAfterMs / 1000)));
+        throw new ErrorResponse(429, 'rate_limit_exceeded');
+    }
+
+    /** The budget of a client's 401 answers — null where the path counts its failures itself. */
+    private unauthorizedBudget(request: FastifyRequest): { key: string; windowMs: number; maxRequests: number } | null {
+        const path = requestPath(request.url);
+        const { config, scope } = this.resolveScope(path);
+        if (scope === path && config.ignoreSuccessfulRequests) return null;
+        const rule = this.rateLimits[UNAUTHORIZED_RULE];
+        return {
+            key: `${clientKey(request.ip)} - ${UNAUTHORIZED_RULE}`,
+            windowMs: rule?.windowMs ?? UNAUTHORIZED_DEFAULT.windowMs,
+            maxRequests: rule?.maxRequests ?? UNAUTHORIZED_DEFAULT.maxRequests,
+        };
+    }
+
+    /** 429 once the client has used up its 401 answers — asked before (and after) a password is checked. */
+    async checkUnauthorized(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+        const budget = this.unauthorizedBudget(request);
+        if (!budget) return;
+        const { result } = await this.consume(budget.key, budget.windowMs, budget.maxRequests, true);
+        if (result.allowed) return;
+        this.skipUnauthorized(request);
+        this.setRateLimitHeaders(reply, budget.maxRequests, result.count, result.resetTime);
+        this.refuse(reply, result);
+    }
+
+    /** Count a 401 — once per request; 429 when the budget is used up. */
+    async countUnauthorized(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+        if ((request as any)[COUNTED]) return;
+        this.skipUnauthorized(request);
+        const budget = this.unauthorizedBudget(request);
+        if (!budget) return;
+        const { result } = await this.consume(budget.key, budget.windowMs, budget.maxRequests);
+        if (result.allowed) return;
+        this.setRateLimitHeaders(reply, budget.maxRequests, result.count, result.resetTime);
+        this.refuse(reply, result);
+    }
+
+    /** This request's 401, if it gets one, says nothing about the client (the directory is down). */
+    skipUnauthorized(request: FastifyRequest): void {
+        (request as any)[COUNTED] = true;
     }
 
     /**
@@ -251,7 +301,7 @@ class RateLimiter {
     }
 
     private async checkRateLimitRedis(
-        key: string, windowMs: number, maxRequests: number
+        key: string, windowMs: number, maxRequests: number, peek = false
     ): Promise<RateLimitResult> {
         const redisKey = `rate_limit:${key}`;
         // Member uniqueness comes from the caller, not a Redis counter. The previous
@@ -266,6 +316,7 @@ class RateLimiter {
             local max_requests = tonumber(ARGV[1])
             local window_ms = tonumber(ARGV[2])
             local member = ARGV[3]
+            local peek = ARGV[4] == '1'
             -- The window is measured by Redis's clock, not the caller's. Scores set from
             -- each app instance's local clock made the limit depend on those clocks agreeing:
             -- an instance drifting by a full window would have its entries treated as expired
@@ -282,6 +333,8 @@ class RateLimiter {
                 -- reset_at and the delta are both on Redis's clock; the caller must not
                 -- derive the delta itself by subtracting its own local time.
                 return {0, current_count, reset_at, reset_at - now}
+            elseif peek then
+                return {1, current_count, now + window_ms, window_ms}
             else
                 redis.call('ZADD', key, now, member)
                 redis.call('PEXPIRE', key, window_ms)
@@ -290,7 +343,7 @@ class RateLimiter {
         `;
 
         const result = await this.redis!.eval(
-            luaScript, 1, redisKey, maxRequests, windowMs, member
+            luaScript, 1, redisKey, maxRequests, windowMs, member, peek ? '1' : '0'
         ) as number[];
         return {
             allowed: result[0] === 1,
@@ -302,7 +355,7 @@ class RateLimiter {
     }
 
     private checkRateLimitMemory(
-        key: string, windowMs: number, maxRequests: number, now: number
+        key: string, windowMs: number, maxRequests: number, now: number, peek = false
     ): RateLimitResult {
         // Sweep expired entries at most once per window — per-key expiry is handled
         // lazily below, so the full-map sweep is purely memory reclamation and must
@@ -320,6 +373,10 @@ class RateLimiter {
 
         const requests = this.ensureMemoryStore();
         const userData = requests.get(key);
+
+        if (peek && (!userData || now > userData.resetTime || userData.count < maxRequests)) {
+            return { allowed: true, count: userData?.count ?? 0, resetTime: userData?.resetTime ?? now + windowMs, retryAfterMs: windowMs };
+        }
 
         if (!userData) {
             const resetTime = now + windowMs;
@@ -392,11 +449,31 @@ const rateLimiterPlugin: FastifyPluginAsync<RateLimiterOptions> = async (fastify
     const limiter = new RateLimiter(options);
     globalRateLimiter = limiter;
 
+    // Routes can opt out: { config: { rateLimit: false } } (health probes, webhooks...)
+    const applies = (request: FastifyRequest): boolean => process.env.NODE_ENV === 'production'
+        && (request.routeOptions?.config as { rateLimit?: boolean } | undefined)?.rateLimit !== false;
+
     fastify.addHook('onRequest', async (request, reply) => {
-        if (process.env.NODE_ENV !== 'production') return;
-        // Routes can opt out: { config: { rateLimit: false } } (health probes, webhooks...)
-        if ((request.routeOptions?.config as { rateLimit?: boolean } | undefined)?.rateLimit === false) return;
-        await limiter.checkLimit(request, reply);
+        if (applies(request)) await limiter.checkLimit(request, reply);
+    });
+
+    // The rule for 401 answers. The auth plugin asks before it checks a password; everything
+    // else that ends in a 401 is counted here, where the status is known.
+    fastify.decorate('unauthorizedLimit', {
+        check: async (request, reply) => { if (applies(request)) await limiter.checkUnauthorized(request, reply); },
+        count: async (request, reply) => { if (applies(request)) await limiter.countUnauthorized(request, reply); },
+        skip: (request) => limiter.skipUnauthorized(request),
+    });
+    fastify.addHook('onSend', async (request, reply, payload) => {
+        if (reply.statusCode !== 401 || !applies(request)) return payload;
+        try {
+            await limiter.countUnauthorized(request, reply);
+            return payload;
+        } catch (error) {
+            if (!(error instanceof ErrorResponse)) throw error;
+            reply.code(429).type('application/json; charset=utf-8').removeHeader('Content-Length');
+            return JSON.stringify(error.toJSON(request.language));
+        }
     });
 
     // Refunds successful requests on paths configured with `ignoreSuccessfulRequests`.
@@ -412,6 +489,23 @@ const rateLimiterPlugin: FastifyPluginAsync<RateLimiterOptions> = async (fastify
         if (globalRateLimiter === limiter) globalRateLimiter = null;
     });
 };
+
+/** The rule for 401 answers, for code that checks a password: throws 429 once it is used up */
+export interface UnauthorizedLimit {
+    /** Before a password is checked — and after, so parallel guesses don't learn which was right */
+    check(request: FastifyRequest, reply: FastifyReply): Promise<void>;
+    /** A wrong password — also on routes that answer without a user */
+    count(request: FastifyRequest, reply: FastifyReply): Promise<void>;
+    /** Don't count this request: whether the password is right could not be told */
+    skip(request: FastifyRequest): void;
+}
+
+declare module 'fastify' {
+    interface FastifyInstance {
+        /** Not there while rate limiting is off (buildApp({ rateLimit: false }), RATE_LIMIT_ENABLED=false) */
+        unauthorizedLimit?: UnauthorizedLimit;
+    }
+}
 
 export default fp(rateLimiterPlugin, { name: 'rapidd-rate-limiter' });
 export { RateLimiter, getRateLimiter };
