@@ -153,7 +153,7 @@ export async function prismaTransaction(
 // GRACEFUL SHUTDOWN
 // =====================================================
 
-export async function disconnectAll(): Promise<void> {
+async function disconnect(): Promise<void> {
     await authPrisma.$disconnect();
     await basePrisma.$disconnect();
     if (authConnection.pool && typeof (authConnection.pool as any).end === 'function') {
@@ -162,6 +162,13 @@ export async function disconnectAll(): Promise<void> {
     if (baseConnection.pool && typeof (baseConnection.pool as any).end === 'function') {
         await (baseConnection.pool as any).end();
     }
+}
+
+let disconnecting: Promise<void> | null = null;
+
+/** Once, however often it is called: at the end of a script, and again when its process ends */
+export function disconnectAll(): Promise<void> {
+    return disconnecting ??= disconnect();
 }
 
 process.on('beforeExit', async () => {

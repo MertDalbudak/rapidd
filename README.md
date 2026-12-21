@@ -2,56 +2,204 @@
 
 # Rapidd
 
-Code-first REST API framework for TypeScript. Database in, API out.
+**A REST API from your database, in a TypeScript project you own.**
 
 [![npm](https://img.shields.io/npm/v/@rapidd/core?color=cb3837&logo=npm&logoColor=white)](https://www.npmjs.com/package/@rapidd/core)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-6.x-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Fastify](https://img.shields.io/badge/Fastify-5.x-000000?logo=fastify&logoColor=white)](https://fastify.dev/)
 [![Prisma](https://img.shields.io/badge/Prisma-7.x-2D3748?logo=prisma&logoColor=white)](https://www.prisma.io/)
 [![License: ISC](https://img.shields.io/badge/License-ISC-blue.svg)](LICENSE)
 [![CI](https://github.com/MertDalbudak/rapidd/actions/workflows/ci.yml/badge.svg)](https://github.com/MertDalbudak/rapidd/actions/workflows/ci.yml)
 
----
+Point Rapidd at a PostgreSQL, MySQL or MariaDB database, and every table gets an endpoint with
+filtering, relations, sign-in and access rules. The code is generated into your repository. You
+change the parts that are special about your project and leave the rest alone.
 
-## Why Rapidd
-
-Rapidd generates a fully-featured REST API from your database schema — then gets out of your way. It's not a scaffolder that dumps code you'll rewrite. It's not a hosted service between you and your data. It's a framework you own, extend, and deploy anywhere.
-
-**Unlike Hasura or Supabase**, you get a full TypeScript codebase — no vendor lock-in, no managed service dependency. **Unlike PostgREST**, you get auth, ACL, middleware hooks, and utilities built in. **Unlike Strapi**, it's schema-first via Prisma, not UI-driven.
-
-- **Zero to API in 3 commands** — CRUD endpoints with filtering, pagination, relations, and field selection
-- **Convention over configuration** — auto-detects auth tables, password fields, DB provider, and RLS support. Every default overridable
-- **Production-grade from day one** — security headers, rotating sessions with reuse detection, row-level security, per-model ACL, rate limiting, health checks, graceful shutdown, request-id-correlated (JSON) logs
-- **Enterprise sign-in, plug & play** — your user table, LDAP / Active Directory, OpenID Connect / OAuth2 (Entra ID, Keycloak, Okta, ...), SAML 2.0 (Entra ID, ADFS, Shibboleth, ...) and WebDAV — configured with env vars
-- **Essentials included, the rest is yours** — HTTP client, file uploads, rate limiting, i18n across 10 languages; pick your own mailer, queue or SDK
-- **Fully extensible** — before/after middleware on every CRUD operation, custom routes alongside generated ones
+```
+GET /api/v1/posts?q=status=published,author.name=%erika%&include=author&sort=id:desc&limit=10
+```
 
 ---
 
-## Quick Start
+## Up and running
 
 ```bash
 mkdir my-api && cd my-api
 npx @rapidd/core create-project && npm install
+npm run dev
 ```
 
-```bash
-npm run dev                 # not configured yet → opens the setup wizard
-npm run setup               # the setup wizard, any time
-```
+The console prints a link to a setup page in your browser. There you connect the database, let
+Rapidd read its tables, generate the code, choose how people sign in and create the first user.
+Press **Save and start the API**, and it is running.
 
-The console prints a link to the **setup wizard**: connect and test the database, read the
-schema from it (or create the tables from yours), add the indexes its lookups lack, generate the
-Prisma client, models and routes, set up sign-in, row-level security, rate limits and the
-external APIs you call, create the first user — then the API starts, in the same process.
+You need Node.js 22.12+ or 24+, and a database: an existing one, or an empty one that Rapidd
+fills from your schema.
 
-Every table gets full CRUD endpoints. Auth is enabled automatically when a user table is detected. Every auto-detected value — auth fields, password hashing, JWT secrets, session store — is overridable via env vars. See [`.env.example`](.env.example) for the full list.
-
-> **[Getting Started guide](https://github.com/MertDalbudak/rapidd/wiki/Getting-Started)** — full walkthrough with project structure
+> **[Getting Started](https://github.com/MertDalbudak/rapidd/wiki/Getting-Started)** walks through it step by step, also without the browser.
 
 ---
 
-## How It Compares
+## Make it yours
+
+Everything has a place where you change it. The bigger the change, the further down this list you go:
+
+| You want to… | You touch |
+|---|---|
+| change a limit, a language, a connection | `.env`, `config/`, `locales/` (no code) |
+| decide who sees and changes which records | `src/config/acl.ts` |
+| do something before or after a record is read or written | `src/middleware/model.ts` |
+| give a model methods of its own | `src/models/Posts.ts` |
+| add, change or remove an endpoint | `routes/` (a file's path is its URL) |
+| add a Fastify plugin | `main.ts` |
+| let people sign in another way | `src/config/auth.ts` |
+| change how the framework itself works | `src/`, it's in your repository |
+
+`npx rapidd build` only adds files that are missing. What you changed stays as you left it. A table
+you add later needs a rule of its own in `acl.ts`; `ACL_DEFAULT=deny` keeps it closed until then.
+
+**Who may see what.** A rule returns `true`, `false`, or a filter that is added to every query:
+
+```typescript
+// src/config/acl.ts
+posts: {
+    getAccessFilter: (user) => ({ OR: [{ author_id: user.id }, { status: 'published' }] }),
+    getUpdateFilter: (user) => ({ author_id: user.id }),
+    getOmitFields: () => ['internal_notes'],
+},
+```
+
+**Something of your own on every write:**
+
+```typescript
+// src/middleware/model.ts
+modelMiddleware.use('before', 'create', async (ctx) => {
+    ctx.data = { ...ctx.data, author_id: ctx.user?.id };
+    return ctx;
+}, 'posts');
+```
+
+**An endpoint next to the generated ones.** It follows the same access rules:
+
+```typescript
+// src/models/Posts.ts
+async publish(id: string) {
+    return this.update(id, { status: 'published', published_at: new Date() });
+}
+
+// routes/api/v1/posts.ts → POST /api/v1/posts/7/publish
+fastify.post('/:id/publish', async (request) => {
+    const { id } = request.params as { id: string };
+    return (request.model as Posts).publish(id);
+});
+```
+
+> **[Make It Yours](https://github.com/MertDalbudak/rapidd/wiki/Make-It-Yours)** goes through every step, with an example for each.
+
+---
+
+## Fits your project
+
+| Your situation | What you do |
+|---|---|
+| A database that has grown for years | Connect it. Any key names, composite keys and tables without an `id` work as they are |
+| An internal tool with company accounts | `AUTH_PROVIDERS=ldap` for Active Directory, `oidc` or `saml` for single sign-on |
+| One product, many customers | A tenant filter in `acl.ts`; on PostgreSQL, row-level security on top |
+| Customers who bring their own sign-in | One provider per customer in `src/config/auth.ts` |
+| Public data, no accounts | `AUTH_PROVIDERS=none`, and rules that say what everyone may read |
+| A web or mobile app | Tokens in the response, or `AUTH_STRATEGIES=cookie` for httpOnly cookies |
+| Other systems to talk to | Describe them in `config/app.json` and call them with `ApiClient` |
+| Jobs and scripts | Use the same models without HTTP |
+
+> **[Scenarios](https://github.com/MertDalbudak/rapidd/wiki/Scenarios)** shows the setup for each.
+
+---
+
+## Use only what you need
+
+The parts don't depend on each other. Leave out what your project doesn't need:
+
+| Part | Without it |
+|---|---|
+| Sign-in | `AUTH_PROVIDERS=none` |
+| Rate limiting | `RATE_LIMIT_ENABLED=false` |
+| Redis | Don't set it. Sessions and limits stay in memory, which is enough for one instance |
+| Row-level security | Don't configure any variables |
+| Health endpoints | `HEALTH_ENABLED=false` |
+| Log files | `LOG_DIR=` (console only) |
+| File uploads, ApiClient | Not active until you use them |
+| LDAP, SAML | You install their packages only if you use them |
+| A table's endpoint | Empty its route file |
+
+Mail, queues and payments are not included on purpose. Use the library you already like.
+
+---
+
+## What the generated API can do
+
+```
+GET /api/v1/posts?q=status=published,title=%typescript%       filter, also with OR(...) and AND(...)
+GET /api/v1/posts?q=created_at=after:2026-01-01               dates, numbers, lists, null
+GET /api/v1/posts?include=author,comments.user                relations
+GET /api/v1/posts?fields=id,title,author.name                 only these fields
+GET /api/v1/posts?sort=created_at:desc&limit=10&offset=20     sorting and pages
+```
+
+`POST`, `PATCH` and `DELETE` work as you'd expect, and one request can write related records too.
+Access rules hold everywhere: in filters, relations, selected fields and nested writes.
+[Query API](https://github.com/MertDalbudak/rapidd/wiki/Query-API)
+
+**Sign-in** is on as soon as there is a user table. People sign in with your own accounts, LDAP /
+Active Directory, OpenID Connect (Entra ID, Keycloak, Okta, …), SAML 2.0 or WebDAV, alone or
+combined. Sessions can be ended at any time.
+[Authentication](https://github.com/MertDalbudak/rapidd/wiki/Authentication)
+
+**Also there when you want it:** [file uploads](https://github.com/MertDalbudak/rapidd/wiki/File-Uploads),
+an [HTTP client](https://github.com/MertDalbudak/rapidd/wiki/ApiClient) for other APIs,
+[rate limits](https://github.com/MertDalbudak/rapidd/wiki/Rate-Limiting), and messages in
+[10 languages](https://github.com/MertDalbudak/rapidd/wiki/Internationalization-(i18n)).
+
+---
+
+## Going live
+
+```bash
+npm run build && npm start
+# or
+docker build -t my-api . && docker run -p 3000:3000 --env-file .env my-api
+```
+
+```env
+NODE_ENV=production
+JWT_SECRET=...                       # 32+ random characters; the server won't start without them
+JWT_REFRESH_SECRET=...
+ALLOWED_ORIGINS=app.example.com
+TRUST_PROXY=private                  # the proxy in front of the API
+REDIS_URL=rediss://cache.example.com # for more than one instance
+```
+
+Security headers, strict CORS, rate limits, health checks, request ids and a graceful shutdown are
+already on. [Deployment](https://github.com/MertDalbudak/rapidd/wiki/Deployment-&-Production) has
+Docker Compose, nginx, Kubernetes and a checklist.
+
+---
+
+## You own the code
+
+`create-project` copies the framework into your repository. There is no hosted service, and
+nothing hidden in `node_modules` that you can't read or change.
+
+The other side of this: `npm update` doesn't update the framework in your project. You take over
+new versions by comparing them with a fresh project. That stays easy as long as your changes are
+in the places listed under [Make it yours](#make-it-yours).
+[How updates work](https://github.com/MertDalbudak/rapidd/wiki/Getting-Started#architecture--updates)
+
+| Package | What it is |
+|---|---|
+| [`@rapidd/core`](https://www.npmjs.com/package/@rapidd/core) | The framework and the command that creates a project |
+| [`@rapidd/build`](https://www.npmjs.com/package/@rapidd/build) | Generates models, routes and access rules from your Prisma schema |
+
+### How it compares
 
 | | Rapidd | Hasura | PostgREST | Supabase | Strapi |
 |---|:---:|:---:|:---:|:---:|:---:|
@@ -66,230 +214,24 @@ Every table gets full CRUD endpoints. Auth is enabled automatically when a user 
 | Custom routes alongside generated | ✓ | — | — | ✓ | ✓ |
 | No vendor dependency | ✓ | ✓ | ✓ | — | ✓ |
 
-<sub>* PostgreSQL only. All other features support PostgreSQL and MySQL/MariaDB.</sub><br>
+<sub>* PostgreSQL only. Everything else works on PostgreSQL and MySQL/MariaDB.</sub><br>
 <sub>** PostgreSQL and MySQL/MariaDB — one database per app, not several at once.</sub>
-
----
-
-## Query API
-
-All generated endpoints support filtering, relations, field selection, sorting, and pagination.
-
-```
-GET /api/v1/posts?filter=status=active,title=%typescript%
-GET /api/v1/posts?filter=createdAt=after:2025-01-01,views=gte:100
-GET /api/v1/posts?include=author,comments.user&fields=id,title,author.name
-GET /api/v1/posts?sort=createdAt:desc&limit=10&offset=20
-GET /api/v1/posts?filter=OR(AND(status=active,views=gte:100),author.name=%erika%)
-```
-
-Comma-separated conditions combine with implicit AND. For explicit boolean logic use nestable `OR(...)` / `AND(...)` groups (case-insensitive) whose leaves are ordinary conditions, including relation paths.
-
-20+ filter operators for strings, numbers, dates, arrays, nulls, and nested relation fields. Responses include pagination metadata with `total`, `count`, `limit`, `offset`, and `hasMore`.
-
-> **[Query API wiki](https://github.com/MertDalbudak/rapidd/wiki/Query-API)** — all operators, composite PKs, relation filtering
-
----
-
-## Authentication
-
-Auto-enabled when a user table is detected — or off with `AUTH_PROVIDERS=none`: every request is anonymous and your access control decides. External identity providers plug in with env vars:
-
-```env
-AUTH_PROVIDERS=ldap,oidc,local        # tried in order for password logins
-
-LDAP_URL=ldaps://dc1.corp.example.com # Active Directory / LDAP
-LDAP_BIND_DN=CN=svc-api,OU=Service,DC=corp,DC=example,DC=com
-LDAP_BIND_PASSWORD=...
-LDAP_SEARCH_BASE=DC=corp,DC=example,DC=com
-
-OIDC_ISSUER=https://login.microsoftonline.com/<tenant>/v2.0   # Entra ID, Keycloak, Okta, ...
-OIDC_CLIENT_ID=...                    # accepts the IdP's access tokens + SSO browser login
-
-SAML_IDP_METADATA_URL=https://...     # SAML 2.0 single sign-on (AUTH_PROVIDERS=saml) — or upload the
-                                      # IdP's metadata in the setup wizard
-```
-
-```
-POST /auth/login          { "user": "john@example.com", "password": "..." }
-POST /auth/logout         Authorization: Bearer <token>
-POST /auth/refresh        { "refreshToken": "..." }
-GET  /auth/me             Authorization: Bearer <token>
-GET  /auth/providers      enabled providers, for login pages
-GET  /auth/<provider>/login → IdP → callback → single-use ticket → POST /auth/exchange
-GET  /auth/saml/metadata  this API's SAML metadata, for the identity provider
-```
-
-External identities link to your user table by email (or provision rows on first login, or are their IdP claims — groups and roles included). Sessions are server-side with rotating refresh tokens, reuse detection and per-user revocation; `validateUser` / `onLogin` hooks gate deactivated accounts and record logins.
-
-Four strategies — **bearer** (default), **basic**, **cookie**, and **custom header** — configurable globally via `AUTH_STRATEGIES` env var or per endpoint prefix in `config/app.json`:
-
-```json
-{
-    "endpointAuthStrategy": {
-        "/api/v1": ["basic", "bearer"],
-        "/api/v2": "bearer"
-    }
-}
-```
-
-Set `null` for the global default, a string for a single strategy, or an array for multiple. Route-level config takes highest priority, then prefix match, then global default.
-
-Multi-identifier login lets users authenticate with any unique field (email, username, phone) in a single endpoint.
-
-**Production:** `JWT_SECRET` and `JWT_REFRESH_SECRET` must be set explicitly. The server refuses to start without them to prevent session invalidation on restart.
-
-> **[Authentication wiki](https://github.com/MertDalbudak/rapidd/wiki/Authentication)** — session stores, route protection, per-endpoint strategy overrides
-
----
-
-## Access Control
-
-Code in `src/config/acl.ts`, one entry per model — `rapidd build` writes the first version (credential columns hidden, the user table's password never written through the API). Enforced on every CRUD operation, relation include, and field selection. Your hooks receive the signed-in user as your data has it — Rapidd assumes nothing but `id`, so roles in a column or their own table, directory groups or flags all work:
-
-```typescript
-// Your user, your data: a flag, a role column, related roles, directory groups, ...
-const isAdmin = (user: RapiddUser) => user.is_admin === true;
-
-const acl: AclConfig = {
-    model: {
-        posts: {
-            canCreate: (user) => user.id != null,
-            getAccessFilter: (user) => isAdmin(user) ? true : { authorId: user.id },
-            getUpdateFilter: (user) => isAdmin(user) ? true : { authorId: user.id },
-            getDeleteFilter: (user) => isAdmin(user),
-            getOmitFields: (user) => isAdmin(user) ? [] : ['internalNotes'],
-        }
-    }
-};
-```
-
-Return `true` for full access, a Prisma where to scope records, or `false` to deny.
-
-> **[Access Control wiki](https://github.com/MertDalbudak/rapidd/wiki/Access-Control-(ACL))** — all 6 ACL methods, the user your hooks receive, relation ACL, 404 vs 403 distinction
-
----
-
-## Model Middleware
-
-Hook into any CRUD operation before or after execution.
-
-```typescript
-// Auto-timestamps
-Model.middleware.use('before', 'create', async (ctx) => {
-    ctx.data.createdAt = new Date();
-    ctx.data.createdBy = ctx.user?.id;
-    return ctx;
-});
-
-// Soft deletes (scoped to a specific model)
-Model.middleware.use('before', 'delete', async (ctx) => {
-    ctx.softDelete = true;
-    ctx.data = { deletedAt: new Date(), deletedBy: ctx.user?.id };
-    return ctx;
-}, 'posts');
-```
-
-Supports `create`, `update`, `upsert`, `upsertMany`, `delete`, `get`, `getMany`, and `count`. Middleware can abort operations, modify data, and short-circuit with cached results.
-
-> **[Model Middleware wiki](https://github.com/MertDalbudak/rapidd/wiki/Model-Middleware)** — all hooks, context object, patterns (soft delete, validation, caching)
-
----
-
-## Row-Level Security
-
-Auto-enabled for PostgreSQL. Define which variables to inject in `src/config/rls.ts`:
-
-```typescript
-// src/config/rls.ts
-const rlsContext: RlsContextFn = (request) => ({
-    current_user_id: request.user?.id ?? null,
-    current_tenant_id: request.user?.tenant_id ?? null,   // from the user — a client can send any header
-});
-```
-
-```sql
-CREATE POLICY tenant_isolation ON orders
-    USING (tenant_id = current_setting('app.current_tenant_id')::int);
-```
-
-> **[Row-Level Security wiki](https://github.com/MertDalbudak/rapidd/wiki/Row%E2%80%90Level-Security-(RLS))** — policy examples, RLS vs ACL comparison
-
----
-
-## Built-in Utilities
-
-| Utility | Description | Docs |
-|---------|-------------|------|
-| **ApiClient** | Config-driven HTTP client with Bearer, Basic, API Key, and OAuth2 auth. Automatic token caching, retries, and fluent builder. | [Wiki](https://github.com/MertDalbudak/rapidd/wiki/ApiClient) |
-| **File Uploads** | Multipart uploads with MIME validation, size limits, and type presets (`images`, `documents`, etc.). | [Wiki](https://github.com/MertDalbudak/rapidd/wiki/File-Uploads) |
-| **Rate Limiting** | Redis-backed with automatic memory fallback. Per-path configuration via `config/rate-limit.json`. | [Wiki](https://github.com/MertDalbudak/rapidd/wiki/Rate-Limiting) |
-| **i18n** | 10 languages included. Auto-detected from `Accept-Language` header. Parameter interpolation in error messages. | [Wiki](https://github.com/MertDalbudak/rapidd/wiki/Internationalization-(i18n)) |
-
----
-
-## Production & Deployment
-
-```env
-NODE_ENV=production
-JWT_SECRET=your-secret-here          # Required — server won't start without it
-JWT_REFRESH_SECRET=your-refresh-secret
-ALLOWED_ORIGINS=yourdomain.com
-TRUST_PROXY=1                        # one proxy at a private address, or the proxies' IPs/CIDRs
-REDIS_URL=rediss://cache.example.com:6380
-LOG_FORMAT=json
-```
-
-```bash
-npm run build && npm start
-
-# or Docker
-docker build -t my-api . && docker run -p 3000:3000 --env-file .env my-api
-```
-
-**Security defaults in production:** HSTS, Content-Security-Policy, X-Content-Type-Options, Referrer-Policy, and CORS with explicit origin whitelisting — all enabled automatically.
-
-**Operations built in:** `GET /health` and `GET /health/ready` (database + session store), graceful shutdown on `SIGTERM` that drains in-flight requests, `X-Request-Id` on every response and every log line, credential redaction in logs, and an `errorReporter` hook for Sentry & co.
-
-> **[Deployment wiki](https://github.com/MertDalbudak/rapidd/wiki/Deployment-&-Production)** — Docker Compose, nginx reverse proxy, production checklist, horizontal scaling
-
----
-
-## Packages
-
-| Package | Description |
-|---------|-------------|
-| [`@rapidd/core`](https://www.npmjs.com/package/@rapidd/core) | Project template + unified `npx rapidd` CLI — scaffolds the framework **source** into your project |
-| [`@rapidd/build`](https://www.npmjs.com/package/@rapidd/build) | Code generation — models, routes, and ACL from your Prisma schema |
-
-```bash
-npx @rapidd/core create-project   # scaffold a new project
-npx rapidd build                   # generate from schema (after npm install)
-```
-
-> **You own the code.** `create-project` copies the entire framework — ORM, plugins,
-> auth, utilities — into your repository. `@rapidd/core` is **not** a runtime dependency
-> (only `@rapidd/build` remains, as a devDependency, to regenerate models and routes from
-> your schema). This is the strongest form of "you own it": every file is yours to read and
-> edit. The trade-off is that framework fixes don't arrive via `npm update` — see
-> [How updates work](https://github.com/MertDalbudak/rapidd/wiki/Getting-Started#architecture--updates).
 
 ---
 
 ## Documentation
 
-Full documentation: **[github.com/MertDalbudak/rapidd/wiki](https://github.com/MertDalbudak/rapidd/wiki)**
-
-[Getting Started](https://github.com/MertDalbudak/rapidd/wiki/Getting-Started) · [Setup Wizard](https://github.com/MertDalbudak/rapidd/wiki/Setup) · [Configuration](https://github.com/MertDalbudak/rapidd/wiki/Configuration) · [Query API](https://github.com/MertDalbudak/rapidd/wiki/Query-API) · [Authentication](https://github.com/MertDalbudak/rapidd/wiki/Authentication) · [Access Control](https://github.com/MertDalbudak/rapidd/wiki/Access-Control-(ACL)) · [Model Middleware](https://github.com/MertDalbudak/rapidd/wiki/Model-Middleware) · [Row-Level Security](https://github.com/MertDalbudak/rapidd/wiki/Row%E2%80%90Level-Security-(RLS)) · [ApiClient](https://github.com/MertDalbudak/rapidd/wiki/ApiClient) · [File Uploads](https://github.com/MertDalbudak/rapidd/wiki/File-Uploads) · [Rate Limiting](https://github.com/MertDalbudak/rapidd/wiki/Rate-Limiting) · [i18n](https://github.com/MertDalbudak/rapidd/wiki/Internationalization-(i18n)) · [Deployment](https://github.com/MertDalbudak/rapidd/wiki/Deployment-&-Production)
+| I want to… | |
+|---|---|
+| start | [Getting Started](https://github.com/MertDalbudak/rapidd/wiki/Getting-Started) · [Setup Wizard](https://github.com/MertDalbudak/rapidd/wiki/Setup) |
+| adapt it to my project | [Make It Yours](https://github.com/MertDalbudak/rapidd/wiki/Make-It-Yours) · [Scenarios](https://github.com/MertDalbudak/rapidd/wiki/Scenarios) · [Model Middleware](https://github.com/MertDalbudak/rapidd/wiki/Model-Middleware) |
+| control who gets in, and what they see | [Authentication](https://github.com/MertDalbudak/rapidd/wiki/Authentication) · [Access Control](https://github.com/MertDalbudak/rapidd/wiki/Access-Control-(ACL)) · [Row-Level Security](https://github.com/MertDalbudak/rapidd/wiki/Row%E2%80%90Level-Security-(RLS)) |
+| call the API | [Query API](https://github.com/MertDalbudak/rapidd/wiki/Query-API) |
+| look up a setting | [Configuration](https://github.com/MertDalbudak/rapidd/wiki/Configuration) · [`.env.example`](.env.example) |
+| go live | [Deployment](https://github.com/MertDalbudak/rapidd/wiki/Deployment-&-Production) · [Rate Limiting](https://github.com/MertDalbudak/rapidd/wiki/Rate-Limiting) |
 
 ---
 
-## Contributing
+Issues and pull requests are welcome: [open an issue](https://github.com/MertDalbudak/rapidd/issues).
 
-Issues and pull requests are welcome. If you find a bug or have a feature request, [open an issue](https://github.com/MertDalbudak/rapidd/issues).
-
-## License
-
-[ISC](LICENSE)
-
-Built by [Mert Dalbudak](https://github.com/MertDalbudak)
+[ISC](LICENSE) · Built by [Mert Dalbudak](https://github.com/MertDalbudak)

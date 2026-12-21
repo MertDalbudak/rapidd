@@ -199,6 +199,7 @@ in their own table, in directory groups or as flags all work the same way.
   header is gone, and a variable read from any header is flagged — clients choose its value.
 
 ### Fixed
+- A script that ended with `disconnectAll()` crashed on exit: the database pools were closed twice.
 - A composite key longer than 100 characters in a URL — three UUIDs, `a~b~c` — answered 414.
 - A repeated `?fields=a&fields=b` answered 500 and a repeated `?include=` was ignored: both are read
   as one list.
