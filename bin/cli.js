@@ -91,7 +91,6 @@ function createProject() {
         'main.ts',
         'tsconfig.json',
         '.env.example',
-        '.gitignore',
         '.dockerignore',
         'dockerfile',
     ];
@@ -113,6 +112,8 @@ function createProject() {
             fs.copyFileSync(src, dest);
         }
     }
+
+    writeGitignore(targetDir);
 
     // Read versions from this package's own package.json so they never drift
     const corePkg = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf-8'));
@@ -162,6 +163,29 @@ function createProject() {
     console.log('  npm install');
     console.log('  npm run dev      # opens the setup wizard in the browser on first start');
     console.log('  npm run setup    # the setup wizard, any time\n');
+}
+
+/**
+ * The project's .gitignore: without one, `git add .` commits .env with the database password and
+ * the JWT secrets. Written here because npm renames a package's .gitignore to .npmignore on
+ * install, and the framework repository's own one ignores what is a project's code (acl.ts, routes).
+ * An existing file is kept; only missing lines are added.
+ */
+function writeGitignore(targetDir) {
+    const LINES = [
+        'node_modules/', 'dist/', 'logs/',
+        '.env', '.env.*', '!.env.example',
+        'prisma/client/',
+        '*.tmp', '.DS_Store',
+    ];
+    const file = path.join(targetDir, '.gitignore');
+    const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : '';
+    const present = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
+    // The last matching line wins in git: the exception has to come after an added .env.*
+    const missing = LINES.filter((line) => !present.has(line) || (line === '!.env.example' && !present.has('.env.*')));
+    if (missing.length === 0) return;
+    const start = existing && !existing.endsWith('\n') ? `${existing}\n` : existing;
+    fs.writeFileSync(file, `${start}${missing.join('\n')}\n`);
 }
 
 function copyDir(src, dest, rel, skipNames, skipPaths) {

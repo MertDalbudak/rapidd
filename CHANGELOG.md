@@ -6,6 +6,16 @@ All notable changes to `@rapidd/core` are documented here. This project follows
 (the framework source is copied into your project rather than installed), framework fixes below
 do **not** reach existing projects via `npm update` — see the linked section for how to adopt them.
 
+## [Unreleased]
+
+### Security
+
+- **New projects have a `.gitignore`.** npm renames a package's `.gitignore` on install, so
+  `create-project` never delivered one, and `git add .` committed `.env` with the database password
+  and the JWT secrets. It is now written by `create-project`; an existing one is kept and only
+  gets the missing lines. **Projects created before:** check with `git ls-files .env`. If that
+  lists the file, add it to `.gitignore`, run `git rm --cached .env` and change the secrets in it.
+
 ## [3.1.0] - 2026-12-21
 
 Access control is code only, and Rapidd no longer assumes a role: users with roles in a column,
