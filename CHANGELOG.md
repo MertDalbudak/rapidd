@@ -6,7 +6,7 @@ All notable changes to `@rapidd/core` are documented here. This project follows
 (the framework source is copied into your project rather than installed), framework fixes below
 do **not** reach existing projects via `npm update` — see the linked section for how to adopt them.
 
-## [Unreleased]
+## [3.2.0] - 2026-12-22
 
 > **Read before upgrading — requests that now answer 400:**
 > 1. **Unknown query parameters** on generated endpoints. `?status=done` (instead of `?q=status=done`)
@@ -24,7 +24,7 @@ do **not** reach existing projects via `npm update` — see the linked section f
 
 ### Added
 
-- **Types from your schema.** `rapidd build` (with the new `@rapidd/build`) writes `src/models/schema-types.ts`:
+- **Types from your schema.** `rapidd build` (`@rapidd/build` 3.2) writes `src/models/schema-types.ts`:
   misspelled models, fields, relations and values are compile errors in model calls, `acl.ts` and
   hooks, records have their fields, and `request.user` those of the user table. Existing code
   compiles as before without that file. New types for your own code: `Row`, `Where`, `CreateData`,
