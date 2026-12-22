@@ -1,0 +1,79 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "./client"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum TaskStatus {
+  todo
+  doing
+  done
+}
+
+model organizations {
+  id       String        @id @default(uuid()) @db.Uuid
+  name     String
+  slug     String        @unique
+  members  memberships[]
+  projects projects[]
+}
+
+model users {
+  id       Int           @id @default(autoincrement())
+  email    String        @unique
+  password String
+  name     String
+  members  memberships[]
+  tasks    tasks[]
+  comments comments[]
+}
+
+model memberships {
+  org_id  String        @db.Uuid
+  user_id Int
+  org     organizations @relation(fields: [org_id], references: [id])
+  user    users         @relation(fields: [user_id], references: [id])
+
+  @@id([org_id, user_id])
+}
+
+model projects {
+  id     Int           @id @default(autoincrement())
+  org_id String        @db.Uuid
+  name   String
+  org    organizations @relation(fields: [org_id], references: [id])
+  tasks  tasks[]
+}
+
+model tasks {
+  id          Int        @id @default(autoincrement())
+  project_id  Int
+  assignee_id Int?
+  author_id   Int?
+  internal_note String?
+  title       String
+  status      TaskStatus @default(todo)
+  due_at      DateTime?
+  project     projects   @relation(fields: [project_id], references: [id])
+  assignee    users?     @relation(fields: [assignee_id], references: [id])
+  comments    comments[]
+  tags        tags[]
+}
+
+model comments {
+  id        Int    @id @default(autoincrement())
+  task_id   Int
+  author_id Int
+  body      String
+  task      tasks  @relation(fields: [task_id], references: [id])
+  author    users  @relation(fields: [author_id], references: [id])
+}
+
+model tags {
+  id    Int     @id @default(autoincrement())
+  name  String  @unique
+  tasks tasks[]
+}

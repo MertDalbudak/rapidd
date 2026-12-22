@@ -64,6 +64,11 @@ jest.mock('../../src/core/dmmf', () => ({
         status: { name: 'status', kind: 'scalar', type: 'String', isId: false, isList: false, isRequired: false, isUnique: false },
         authorId: { name: 'authorId', kind: 'scalar', type: 'Int', isId: false, isList: false, isRequired: true, isUnique: false },
         draft_notes: { name: 'draft_notes', kind: 'scalar', type: 'String', isId: false, isList: false, isRequired: false, isUnique: false },
+        // Of the related models
+        name: { name: 'name', kind: 'scalar', type: 'String', isId: false, isList: false, isRequired: true, isUnique: false },
+        email: { name: 'email', kind: 'scalar', type: 'String', isId: false, isList: false, isRequired: true, isUnique: false },
+        body: { name: 'body', kind: 'scalar', type: 'String', isId: false, isList: false, isRequired: true, isUnique: false },
+        text: { name: 'text', kind: 'scalar', type: 'String', isId: false, isList: false, isRequired: true, isUnique: false },
     })),
     getScalarFields: jest.fn(() => ({
         id: { name: 'id', kind: 'scalar', type: 'Int', isId: true },

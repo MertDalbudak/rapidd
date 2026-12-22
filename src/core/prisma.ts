@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'async_hooks';
 import path from 'path';
-import type { RLSVariables, DatabaseProvider, AclConfig } from '../types';
+import type { RLSVariables, DatabaseProvider, AclConfig, ModelAcl, SchemaTypes } from '../types';
 import * as dmmf from './dmmf';
 import { Logger } from '../utils/Logger';
 import { applyAclDefault } from './acl';
@@ -10,6 +10,9 @@ export { createAdapter };
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { PrismaClient, Prisma } = require(path.join(process.cwd(), 'prisma', 'client'));
+
+/** The client's type once src/models/schema-types.ts is generated */
+type Client = SchemaTypes extends { client: infer C } ? C : any;
 
 /** Request context storage for RLS variables across async operations */
 export const requestContext = new AsyncLocalStorage<{ variables: RLSVariables }>();
@@ -44,7 +47,7 @@ if (dbProvider === 'mysql' && process.env.RLS_ENABLED === 'true') {
     Logger.warn('RLS_ENABLED=true has no effect: MySQL and MariaDB have no row-level security — restrict rows in src/config/acl.ts');
 }
 
-export const authPrisma = new PrismaClient({
+export const authPrisma: Client = new PrismaClient({
     adapter: authConnection.adapter,
     log: process.env.NODE_ENV === 'development' ? ['query', 'error', 'warn'] : ['error'],
 });
@@ -98,7 +101,7 @@ async function withRLSVariables<T>(tx: any, variables: RLSVariables, run: () => 
 // EXTENDED PRISMA WITH AUTOMATIC RLS
 // =====================================================
 
-export const prisma = rlsEnabled
+export const prisma: Client = rlsEnabled
     ? basePrisma.$extends({
         query: {
             async $allOperations({ operation, args, query, model }: any) {
@@ -191,7 +194,8 @@ initializeDMMF();
 // =====================================================
 
 let _acl: AclConfig | null = null;
-export function getAcl(): AclConfig {
+/** src/config/acl.ts, looked up by any model's name */
+export function getAcl(): { model: Record<string, ModelAcl> } {
     if (!_acl) {
         let code: AclConfig = { model: {} };
         let file: string | null = null;
@@ -214,7 +218,7 @@ export function getAcl(): AclConfig {
         // ACL_DEFAULT=deny closes every model without an entry
         _acl = applyAclDefault(code);
     }
-    return _acl!;
+    return _acl as { model: Record<string, ModelAcl> };
 }
 
 export { PrismaClient, Prisma, dmmf };

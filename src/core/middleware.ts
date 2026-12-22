@@ -1,4 +1,4 @@
-import type { MiddlewareHook, MiddlewareOperation, MiddlewareContext, MiddlewareFn } from '../types';
+import type { MiddlewareHook, MiddlewareOperation, MiddlewareContext, MiddlewareFn, ModelName } from '../types';
 
 const middlewareRegistry = new Map<string, MiddlewareFn[]>();
 const combinedCache = new Map<string, MiddlewareFn[]>();
@@ -11,9 +11,9 @@ function getKey(hook: string, operation: string, model: string = '*'): string {
 }
 
 /**
- * Register a middleware function
+ * Register a middleware function — for one model, or for all of them without `model`
  */
-function use(hook: MiddlewareHook, operation: MiddlewareOperation, fn: MiddlewareFn, model: string = '*'): void {
+function use<M extends ModelName = any>(hook: MiddlewareHook, operation: MiddlewareOperation, fn: MiddlewareFn<M>, model: M | '*' = '*'): void {
     if (!HOOKS.includes(hook)) {
         throw new Error(`Invalid hook '${hook}'. Must be one of: ${HOOKS.join(', ')}`);
     }
@@ -35,7 +35,7 @@ function use(hook: MiddlewareHook, operation: MiddlewareOperation, fn: Middlewar
 /**
  * Remove a specific middleware function
  */
-function remove(hook: MiddlewareHook, operation: MiddlewareOperation, fn: MiddlewareFn, model: string = '*'): boolean {
+function remove(hook: MiddlewareHook, operation: MiddlewareOperation, fn: MiddlewareFn, model: ModelName | '*' = '*'): boolean {
     const key = getKey(hook, operation, model);
     const middlewares = middlewareRegistry.get(key);
     if (!middlewares) return false;

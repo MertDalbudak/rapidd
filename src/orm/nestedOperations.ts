@@ -12,6 +12,8 @@ export const PRISMA_WRITE_OPS = [
 ] as const;
 
 const OPS = new Set<string>(PRISMA_WRITE_OPS);
+/** The ones that link or unlink rows that are there */
+const LINK_OPS = ['connect', 'connectOrCreate', 'disconnect', 'set'];
 
 /**
  * Whether linking a related row rewrites it: the foreign key is on the related rows (a list's,
@@ -23,6 +25,27 @@ export function linkRewritesRelated(relation: RelationConfig): boolean {
     const sides = (relation.relation ?? []).filter((r) => relation.relationName != null && r.relationName === relation.relationName);
     const back = sides.length > 1 ? sides.find((r) => r.name !== relation.name) : sides[0];
     return !(relation.isList && back?.isList);
+}
+
+/**
+ * The columns of the related rows a payload rewrites by linking or unlinking them: their foreign
+ * key, for an item that is only a key (`{ orders: [{ id: 7 }] }`) and for connect, set,
+ * disconnect and connectOrCreate. Empty where a link writes nothing of theirs.
+ */
+export function relinkedColumns(relation: RelationConfig, value: unknown, relatedKey: string[]): string[] {
+    if (!value || typeof value !== 'object' || !linkRewritesRelated(relation)) return [];
+    const back = (relation.relation ?? []).find((r) => (r.fields?.length || r.field) && r.relationName === relation.relationName);
+    if (!back) return [];
+    const columns = back.fields ?? [back.field!];
+    // A copy of the way back to the parent in an item is ignored — it is still only a key
+    const addresses = new Set([...relatedKey, ...columns, back.name]);
+    const links = isRawOperation(value)
+        ? LINK_OPS.some((op) => op in value)
+        : relation.isList && asList(value as Record<string, any>).some((item) => !!item && typeof item === 'object'
+            && relatedKey.some((key) => key in item) && Object.keys(item).every((key) => addresses.has(key)));
+    if (!links) return [];
+    // A join row's key names both sides: linking it by that key changes nothing in it
+    return columns.filter((column) => !relatedKey.includes(column));
 }
 
 /** Does this relation payload use raw Prisma operations? */

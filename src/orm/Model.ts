@@ -1,5 +1,5 @@
 import { QueryBuilder } from './QueryBuilder';
-import { isRawOperation, rawOperationPayloads } from './nestedOperations';
+import { isRawOperation, rawOperationPayloads, relinkedColumns } from './nestedOperations';
 import { parseScalar, keyText, listParam } from './values';
 import { prisma, prismaTransaction, getAcl, dbProvider, rlsActive } from '../core/prisma';
 import { modelMiddleware } from '../core/middleware';
@@ -7,14 +7,17 @@ import { guardAclFilter } from '../core/acl';
 import { ErrorResponse } from '../core/errors';
 import { isSystemUser, createSystemUser, getDefaultUser } from '../core/user';
 import * as dmmf from '../core/dmmf';
-import type { RapiddUser, ModelOptions, GetManyOptions, GetManyResult, UpsertManyResult, UpsertManyOptions, ModelAcl, MiddlewareContext } from '../types';
+import type {
+    RapiddUser, ModelOptions, GetManyOptions, GetManyResult, UpsertManyResult, UpsertManyOptions, ModelAcl, MiddlewareContext, RelationConfig,
+    CreateData, FieldName, FieldsParam, Found, IncludeParam, ModelName, Picked, Row, UpdateData,
+} from '../types';
 
 /**
  * Base Model class for Rapidd ORM operations
  * Provides CRUD operations with built-in ACL (Access Control List) and middleware support
  *
  * @example
- * class Users extends Model {
+ * class Users extends Model<'users'> {
  *     constructor(options: ModelOptions) {
  *         super('users', options);
  *     }
@@ -31,7 +34,7 @@ import type { RapiddUser, ModelOptions, GetManyOptions, GetManyResult, UpsertMan
  *     return ctx;
  * });
  */
-class Model {
+class Model<M extends ModelName = any> {
     name!: string;
     queryBuilder: QueryBuilder;
     acl: ModelAcl;
@@ -380,7 +383,7 @@ class Model {
             result = { data, meta: { take: Number(effectiveTake), skip: Number(effectiveSkip), total } };
         } else {
             // Fetch take+1 rows to determine hasMore without a count query
-            const rows = await prisma[this.name].findMany({
+            const rows = await (prisma as any)[this.name].findMany({
                 'where': whereClause,
                 ...fieldSelection,
                 'take': effectiveTake + 1,
@@ -945,44 +948,51 @@ class Model {
      * Fetch multiple records with filtering, pagination, and sorting.
      * Supports both offset mode (limit/offset) and page mode (page/pageSize).
      */
-    async getMany(opts: GetManyOptions = {}): Promise<GetManyResult> {
+    async getMany<const I extends string | Record<string, any> | undefined = undefined, const F extends string | null | undefined = undefined>(
+        opts: Omit<GetManyOptions<M>, 'include' | 'fields'> & { include?: IncludeParam<M, I>; fields?: FieldsParam<M, F> | null } = {}
+    ): Promise<GetManyResult<Picked<F, Found<M, I>>>> {
         if (opts.pagination) {
             const pageSize = this.take(Number(opts.pagination.pageSize));
             const page = Math.max(1, Math.floor(Number(opts.pagination.page) || 1));
             const skip = (page - 1) * pageSize;
-            const result = await this._getMany({ ...opts, limit: pageSize, offset: skip });
+            const result = await this._getMany({ ...opts, limit: pageSize, offset: skip } as GetManyOptions);
             result.meta.page = page;
             result.meta.pageSize = pageSize;
             return result;
         }
-        return await this._getMany(opts);
+        return await this._getMany(opts as GetManyOptions);
     }
 
     /**
      * Fetch a single record by primary key
      */
-    async get(id: string | number | Record<string, any>, include?: string | Record<string, any>, options: Record<string, any> = {}, fields: string | null = null): Promise<any> {
-        return await this._get(id, include, options, fields);
+    async get<const I extends string | Record<string, any> | undefined = undefined, const F extends string | null | undefined = undefined>(
+        id: string | number | bigint | Record<string, any>,
+        include?: IncludeParam<M, I>,
+        options: Record<string, any> = {},
+        fields?: FieldsParam<M, F> | null
+    ): Promise<Picked<F, Found<M, I>>> {
+        return await this._get(id as string | number, include as string | undefined, options, (fields ?? null) as string | null);
     }
 
     /**
      * Create a new record
      */
-    async create(data: Record<string, any>, options: Record<string, any> = {}): Promise<any> {
+    async create(data: CreateData<M>, options: Record<string, any> = {}): Promise<Row<M>> {
         return await this._create(data, options);
     }
 
     /**
      * Update an existing record by primary key
      */
-    async update(id: string | number | Record<string, any>, data: Record<string, any>, options: Record<string, any> = {}): Promise<any> {
-        return await this._update(id, data, options);
+    async update(id: string | number | bigint | Record<string, any>, data: UpdateData<M>, options: Record<string, any> = {}): Promise<Row<M>> {
+        return await this._update(id as string | number, data, options);
     }
 
     /**
      * Create or update a record based on unique key
      */
-    async upsert(data: Record<string, any>, unique_key: string | string[] = this.primaryKeyFields, options: Record<string, any> = {}): Promise<any> {
+    async upsert(data: UpdateData<M>, unique_key: FieldName<M> | FieldName<M>[] = this.primaryKeyFields as FieldName<M>, options: Record<string, any> = {}): Promise<Row<M>> {
         return await this._upsert(data, unique_key, options);
     }
 
@@ -991,8 +1001,8 @@ class Model {
      * Performs atomic batch operations with optional transaction support
      */
     async upsertMany(
-        data: Record<string, any>[],
-        unique_key: string | string[] = this.primaryKeyFields,
+        data: UpdateData<M>[],
+        unique_key: FieldName<M> | FieldName<M>[] = this.primaryKeyFields as FieldName<M>,
         prismaOptions: Record<string, any> = {},
         options: UpsertManyOptions = {}
     ): Promise<UpsertManyResult> {
@@ -1001,20 +1011,19 @@ class Model {
 
     /**
      * Count records matching a filter.
-     * @param q a filter STRING using the same query syntax as getMany's `q` (e.g. "status=active").
-     *   Note: unlike getMany you pass the string DIRECTLY, not wrapped as `{ q }`. A non-string
-     *   is treated as "no filter" (counts all rows the ACL permits). The model's ACL access
-     *   filter is always AND-combined in.
+     * @param q a filter string in the query syntax of getMany's `q` (e.g. "status=active"),
+     *   or an object of field conditions ({ status: 'active' }). Note: unlike getMany you pass it
+     *   DIRECTLY, not wrapped as `{ q }`. The model's ACL access filter is always AND-combined in.
      */
-    async count(q: string | Record<string, any> = {}): Promise<number> {
-        return await this._count(q);
+    async count(q: NonNullable<GetManyOptions<M>['q']> = {}): Promise<number> {
+        return await this._count(q as string);
     }
 
     /**
      * Delete a record by primary key
      */
-    async delete(id: string | number | Record<string, any>, options: Record<string, any> = {}): Promise<any> {
-        return await this._delete(id, options);
+    async delete(id: string | number | bigint | Record<string, any>, options: Record<string, any> = {}): Promise<Row<M>> {
+        return await this._delete(id as string | number, options);
     }
 
     /**
@@ -1183,6 +1192,7 @@ class Model {
                     violations.push(path + key);
                     continue;
                 }
+                violations.push(...this.#relinkViolations(rel, data[key]).map((column) => `${path}${key}.${column}`));
                 const items = Array.isArray(data[key]) ? data[key] : [data[key]];
                 // Composite n:m FK fields address the join record — identifiers, not data
                 const relIdentifiers = Array.isArray(rel.fields) ? rel.fields : [];
@@ -1199,6 +1209,18 @@ class Model {
                 violations.push(path + key);
             }
         }
+    }
+
+    /**
+     * Linking an existing row to a parent rewrites the row's foreign key — for a user who may not
+     * write that column in the row itself, from the parent's side neither
+     */
+    #relinkViolations(rel: RelationConfig, value: unknown): string[] {
+        const relatedAcl = getAcl().model[rel.object] || {};
+        const list = relatedAcl.getWritableFields?.(this.user);
+        if (!Array.isArray(list)) return [];
+        const key = dmmf.getPrimaryKey(rel.object);
+        return relinkedColumns(rel, value, Array.isArray(key) ? key : [key]).filter((column) => !(list as string[]).includes(column));
     }
 
     /**

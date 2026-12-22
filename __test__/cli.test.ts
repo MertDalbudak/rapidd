@@ -43,4 +43,14 @@ describe('create-project', () => {
         execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'pipe' });
         expect([ignored('.env.example'), ignored('.env.local')]).toEqual([false, true]);
     });
+
+    it('brings tests, AGENTS.md and the documentation along — a file that is there already is kept', () => {
+        fs.writeFileSync(path.join(dir, 'AGENTS.md'), 'mine');
+        create();
+        expect(fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf-8')).toBe('mine');
+        expect(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf-8')).toContain('@AGENTS.md');
+        for (const file of ['test/api.test.ts', 'test/helper.ts', 'test/tsconfig.json', 'docs/rapidd/Query-API.md']) expect([file, fs.existsSync(path.join(dir, file))]).toEqual([file, true]);
+        const { scripts } = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf-8'));
+        expect(Object.keys(scripts)).toEqual(['start', 'dev', 'setup', 'create-user', 'build', 'typecheck', 'test', 'test:db']);
+    });
 });

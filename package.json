@@ -27,6 +27,7 @@
     "config/",
     "locales/",
     "public/",
+    "template/",
     "prisma/schema.prisma",
     "prisma.config.ts",
     "main.ts",
@@ -65,6 +66,7 @@
     "build": "tsc",
     "test": "jest --forceExit",
     "typecheck": "tsc --noEmit",
+    "docs": "node scripts/docs.mjs",
     "test:integration": "bash __test__/integration/setup.sh && RAPIDD_IT=1 jest __test__/integration --forceExit"
   },
   "engines": {

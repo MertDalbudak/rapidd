@@ -98,13 +98,38 @@ fastify.post('/:id/publish', async (request) => {
 
 ---
 
+## Mistakes show early
+
+Your tables, fields and relations are types. A misspelled one is marked in your editor, in access
+rules, hooks and model calls:
+
+```typescript
+await posts.getMany({ include: 'autor' });   // compile error: did you mean "author"?
+```
+
+`npm test` works from the first day. It checks that every route loads, that none answers without
+sign-in, and that every table has access rules. For your own tests, sign in as anyone and call the API:
+
+```typescript
+const anna = await signInAs({ email: 'anna@example.com' });
+const { status, body } = await anna.get('/api/v1/posts');
+```
+
+A client that writes `?status=done` instead of `?q=status=done` gets an error that says so, not every
+record.
+
+**Working with an AI assistant?** Each project has an `AGENTS.md` that explains it, and this
+documentation in `docs/rapidd/`, in the version you use.
+
+---
+
 ## Fits your project
 
 | Your situation | What you do |
 |---|---|
 | A database that has grown for years | Connect it. Any key names, composite keys and tables without an `id` work as they are |
 | An internal tool with company accounts | `AUTH_PROVIDERS=ldap` for Active Directory, `oidc` or `saml` for single sign-on |
-| One product, many customers | A tenant filter in `acl.ts`; on PostgreSQL, row-level security on top |
+| One product, many customers | A tenant filter in `acl.ts`. On PostgreSQL, the setup page can have the database enforce it too, with a rule proposed for every table |
 | Customers who bring their own sign-in | One provider per customer in `src/config/auth.ts` |
 | Public data, no accounts | `AUTH_PROVIDERS=none`, and rules that say what everyone may read |
 | A web or mobile app | Tokens in the response, or `AUTH_STRATEGIES=cookie` for httpOnly cookies |
@@ -124,7 +149,7 @@ The parts don't depend on each other. Leave out what your project doesn't need:
 | Sign-in | `AUTH_PROVIDERS=none` |
 | Rate limiting | `RATE_LIMIT_ENABLED=false` |
 | Redis | Don't set it. Sessions and limits stay in memory, which is enough for one instance |
-| Row-level security | Don't configure any variables |
+| Row-level security | Off until you set it up |
 | Health endpoints | `HEALTH_ENABLED=false` |
 | Log files | `LOG_DIR=` (console only) |
 | File uploads, ApiClient | Not active until you use them |

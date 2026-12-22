@@ -29,6 +29,7 @@ export {
 } from './core/prisma';
 
 export * as dmmf from './core/dmmf';
+export { fieldsExcept } from './core/dmmf';
 
 // ── System / default user ────────────────────────────────────────────────────
 export { createSystemUser, isSystemUser, getDefaultUser } from './core/user';
@@ -126,6 +127,15 @@ export type {
     UpsertManyOptions,
     ModelAcl,
     AclConfig,
+    SchemaTypes,
+    UserFields,
+    ModelName,
+    FieldName,
+    RelationName,
+    Row,
+    Where,
+    CreateData,
+    UpdateData,
     MiddlewareContext,
     MiddlewareHook,
     MiddlewareOperation,

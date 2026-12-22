@@ -67,6 +67,8 @@ jest.mock('../../src/core/dmmf', () => ({
         price: { name: 'price', kind: 'scalar', type: 'Float', isId: false, isList: false, isRequired: false, isUnique: false },
         ownerId: { name: 'ownerId', kind: 'scalar', type: 'Int', isId: false, isList: false, isRequired: true, isUnique: false },
         secret_field: { name: 'secret_field', kind: 'scalar', type: 'String', isId: false, isList: false, isRequired: false, isUnique: false },
+        // Of the related tags
+        color: { name: 'color', kind: 'scalar', type: 'String', isId: false, isList: false, isRequired: false, isUnique: false },
     })),
     getScalarFields: jest.fn(() => ({
         id: { name: 'id', kind: 'scalar', type: 'Int', isId: true },

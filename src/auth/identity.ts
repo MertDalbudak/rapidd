@@ -7,7 +7,7 @@ import type {
 export interface UserTableSource {
     getUserModel(): any | null;
     buildUserQuery(includePassword: boolean): Record<string, unknown>;
-    sanitizeUser(user: Record<string, unknown> | null): RapiddUser | null;
+    sanitizeUser(user: Record<string, any> | null): RapiddUser | null;
 }
 
 export interface ResolvedUser {

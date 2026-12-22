@@ -255,7 +255,7 @@ jest.mock('../../src/core/prisma', () => {
     };
 });
 
-import { getFields, getPrimaryKey, loadDMMF } from '../../src/core/dmmf';
+import { fieldsExcept, getFields, getPrimaryKey, loadDMMF } from '../../src/core/dmmf';
 import { modelMiddleware } from '../../src/core/middleware';
 import { Model } from '../../src/orm/Model';
 import { QueryBuilder } from '../../src/orm/QueryBuilder';
@@ -591,6 +591,56 @@ describe('keys and foreign keys', () => {
         expect(() => new QueryBuilder('Tag').create({ label: 'x', itemId: '' })).toThrow(expect.objectContaining({ status_code: 400, message: 'foreign_key_required' }));
         expect(() => new QueryBuilder('Tag').create({ label: 'x' })).toThrow(expect.objectContaining({ message: 'foreign_key_required', data: { relation: 'item', fields: ['itemId'] } }));
         expect(() => new QueryBuilder('Tag').update(1, { itemId: null })).toThrow('foreign_key_required');
+    });
+});
+
+describe('a foreign key the user may not write', () => {
+    const strict = (model: string) => new Model(model, { user, strictWrites: true });
+    const refused = (fields: string[]) => ({ status_code: 403, message: 'fields_not_writable', data: { fields } });
+
+    it('fieldsExcept leaves out the relation with its column, and the column with its relation', () => {
+        expect(fieldsExcept('Tag', 'itemId')).toEqual(['id', 'label', 'secret']);
+        expect(fieldsExcept('Tag', 'item' as any)).toEqual(['id', 'label', 'secret']);
+        expect(fieldsExcept('Tag', 'secret')).toEqual(['id', 'label', 'itemId', 'item']);
+        // A column several foreign keys share: no relation may write it
+        expect(fieldsExcept('Task', 'tenant_id')).toEqual(['project_no', 'task_no', 'title', 'assignee_no', 'labels']);
+    });
+
+    it('is not written through its relation', async () => {
+        mockAcl.model.Tag = { getWritableFields: () => fieldsExcept('Tag', 'itemId') };
+        await expect(strict('Tag').update(1, { item: { connect: { id: 5 } } })).rejects.toMatchObject(refused(['item']));
+    });
+
+    it('nor from the parent, by linking or unlinking an existing row', async () => {
+        mockAcl.model.Tag = { getWritableFields: () => fieldsExcept('Tag', 'itemId') };
+        for (const tags of [[{ id: 3 }], [{ label: 'new' }, { id: 3 }], { connect: { id: 3 } }, { set: [] }, { disconnect: [{ id: 3 }] },
+            { connectOrCreate: { where: { id: 3 }, create: { label: 'x' } } }]) {
+            await expect(strict('Item').update(1, { tags })).rejects.toMatchObject(refused(['tags.itemId']));
+        }
+        // A copy of the way back does not make it something else
+        mockAcl.model.Tag = { getWritableFields: () => ['label', 'item'] };
+        await expect(strict('Item').update(1, { tags: [{ id: 3, item: { id: 9 } }] })).rejects.toMatchObject(refused(['tags.itemId']));
+        await expect(strict('Item').create({ id: 2, name: 'b', tags: [{ id: 3 }] })).rejects.toMatchObject(refused(['tags.itemId']));
+        expect(mockDelegate('Item').update).not.toHaveBeenCalled();
+        // A self-relation, and a foreign key that shares a column with the row's key
+        mockAcl.model.Employee = { getWritableFields: () => ['name', 'reports'] };
+        await expect(strict('Employee').update(1, { reports: [{ id: 2 }] })).rejects.toMatchObject(refused(['reports.manager_id']));
+        mockAcl.model.Project = { getWritableFields: () => ['name'] };
+        await expect(strict('TUser').update('1~2', { projects: [{ tenant_id: 1, project_no: 4 }] })).rejects.toMatchObject(refused(['projects.owner_no']));
+    });
+
+    it('rows created or changed under the parent stay possible — and so do links where the column may be written', async () => {
+        mockAcl.model.Tag = { getWritableFields: () => fieldsExcept('Tag', 'itemId') };
+        await strict('Item').update(1, { tags: [{ label: 'new' }] });
+        await strict('Item').update(1, { tags: [{ id: 3, label: 'changed' }] });
+        mockAcl.model.Tag = { getWritableFields: () => ['label', 'itemId'] };
+        await strict('Item').update(1, { tags: [{ id: 3 }] });
+        mockAcl.model.Tag = {};
+        await strict('Item').update(1, { tags: { connect: [{ id: 3 }] } });
+        // Join rows: their key names both sides, linking one changes nothing in it
+        mockAcl.model.TaskLabel = { getWritableFields: () => [] };
+        await strict('Task').update('1~2~3', { labels: [{ label_no: 4 }] });
+        expect(mockDelegate('Item').update).toHaveBeenCalledTimes(4);
     });
 });
 
@@ -1048,7 +1098,14 @@ describe('limits on what one request may ask for', () => {
         ['shop.orders,customer.orders', 'Order'], ['reports.reports.reports', 'Employee'], ['manager.reports', 'Employee'],
     ])('other paths load — %s', async (path, model) => {
         await expect(new Model(model, { user }).getMany({ include: path })).resolves.toBeDefined();
-        await expect(new Model(model, { user }).getMany({ fields: path.split(',').map((p) => `${p}.id`).join(',') })).resolves.toBeDefined();
+        await expect(new Model(model, { user }).getMany({ fields: path.split(',').map((p) => `${p}.${p.endsWith('lines') ? 'line_no' : 'id'}`).join(',') })).resolves.toBeDefined();
+    });
+
+    it('a field that does not exist is named — on the model and behind a relation', async () => {
+        const orders = new Model('Order', { user });
+        await expect(orders.getMany({ fields: 'id,nmae' })).rejects.toMatchObject({ status_code: 400, message: 'invalid_field', data: { field: 'nmae', modelName: 'Order' } });
+        await expect(orders.getMany({ fields: 'id,lines.qyt' })).rejects.toMatchObject({ message: 'invalid_field', data: { field: 'qyt', modelName: 'Line' } });
+        await expect(orders.get(1, undefined, {}, 'nmae')).rejects.toMatchObject({ message: 'invalid_field' });
     });
 
     it('include is bounded in depth, as fields is', async () => {

@@ -113,6 +113,7 @@ function createProject() {
         }
     }
 
+    copyTemplate(path.join(packageRoot, 'template'), targetDir);
     writeGitignore(targetDir);
 
     // Read versions from this package's own package.json so they never drift
@@ -137,7 +138,11 @@ function createProject() {
             start: 'node dist/main.js',
             dev: 'tsx watch main.ts',
             setup: 'tsx main.ts setup',
+            'create-user': 'tsx main.ts create-user',
             build: 'tsc',
+            typecheck: 'tsc -p test',
+            test: 'node --import tsx --test --test-force-exit --test-concurrency=1 "test/**/*.test.ts"',
+            'test:db': 'tsx test/database.ts',
         },
         engines: corePkg.engines || { node: '^22.12.0 || >=24.0.0' },
         dependencies: pick(coreDeps, [
@@ -162,7 +167,26 @@ function createProject() {
     console.log('Project created. Next steps:\n');
     console.log('  npm install');
     console.log('  npm run dev      # opens the setup wizard in the browser on first start');
-    console.log('  npm run setup    # the setup wizard, any time\n');
+    console.log('  npm run setup    # the setup wizard, any time');
+    console.log('  npm test         # the tests in test/ (npm run typecheck: the types)\n');
+    console.log('AGENTS.md explains the project to coding agents, docs/rapidd/ to everyone.\n');
+}
+
+/**
+ * What only a project has: its tests, AGENTS.md and the documentation. A file that is there
+ * already is kept — the directory may be a repository with an AGENTS.md of its own.
+ */
+function copyTemplate(from, to) {
+    if (!fs.existsSync(from)) return;
+    fs.mkdirSync(to, { recursive: true });
+    for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+        if (entry.name === '.DS_Store') continue;
+        const source = path.join(from, entry.name);
+        const target = path.join(to, entry.name);
+        if (entry.isDirectory()) copyTemplate(source, target);
+        else if (!fs.existsSync(target)) fs.copyFileSync(source, target);
+        else console.log(`Kept your ${path.relative(process.cwd(), target)}`);
+    }
 }
 
 /**

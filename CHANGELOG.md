@@ -8,7 +8,61 @@ do **not** reach existing projects via `npm update` — see the linked section f
 
 ## [Unreleased]
 
+> **Read before upgrading — requests that now answer 400:**
+> 1. **Unknown query parameters** on generated endpoints. `?status=done` (instead of `?q=status=done`)
+>    was ignored and answered with every record. The error names the parameter and shows how to write
+>    the filter. In a route of your own that reads further parameters next to `parseListQuery()`, name
+>    them: `request.parseListQuery({ allow: ['since'] })`.
+> 2. **Conditions in `q` without a value** (`q=status`) and **unknown fields in `fields`**. The first
+>    were ignored, the second failed without naming the field.
+>
+> 3. **Linking an existing row from its parent** when the user may not write the row's foreign key
+>    (now 403, see *Security*).
+>
+> And one for deployments: **the Prisma commands use `DATABASE_URL_ADMIN`** when it is set. Tables
+> belong to that role once the API has one of its own. It must be allowed to change tables.
+
+### Added
+
+- **Types from your schema.** `rapidd build` (with the new `@rapidd/build`) writes `src/models/schema-types.ts`:
+  misspelled models, fields, relations and values are compile errors in model calls, `acl.ts` and
+  hooks, records have their fields, and `request.user` those of the user table. Existing code
+  compiles as before without that file. New types for your own code: `Row`, `Where`, `CreateData`,
+  `UpdateData`, `ModelName`, `FieldName`, `RelationName`.
+- **Row-level security in four steps** in the setup wizard (PostgreSQL): it creates a database role for
+  the API, reads from the schema whose rows they are (an organization's or a user's), proposes a rule
+  for every table, also for those that belong to someone only through other tables, applies all of them
+  at once (as a migration, if the project has migrations), and shows what a user of your choice sees.
+  Applying again after a change of the schema only touches what differs. Variables and single policies
+  are still there, under *Variables and policies by hand*.
+- **Tests in new projects:** `npm test` with four checks that hold for every project, `signInAs()` for
+  your own, `npm run test:db` for a database of their own, and `npm run typecheck`.
+- **`AGENTS.md`** in new projects, which explains the project to AI assistants, and the documentation in
+  `docs/rapidd/`. A file that is there already is kept.
+- **`npm run create-user`** adds an account without a browser. The password is generated and shown once,
+  or read from standard input.
+- **`fieldsExcept(model, ...fields)`** for `getWritableFields`: everything but these.
+- **Hooks run without a line of your own:** `main.ts` of new projects loads `src/middleware/model.ts`,
+  after the Prisma client is there. In an existing project, replace the import at the top of `main.ts` by
+  `await import('./src/middleware/model')` after `await firstBoot()`: at the top, a hook file that uses the
+  database or `getAuth()` kept the setup page from opening on a fresh checkout.
+- **A warning at startup** when tables have policies that PostgreSQL skips, because the API connects as a
+  superuser or as the owner of the tables.
+
+### Fixed
+
+- The documentation said a role with `GRANT ALL` bypasses row-level security. It doesn't; the admin
+  connection has to own the tables or have `BYPASSRLS`. Its example for hiding soft-deleted records in
+  lists dropped the client's filter; use the access rule or `ctx.where`.
+
 ### Security
+
+- **A foreign key that `getWritableFields` leaves out could be changed from the parent's side.** With
+  `author_id` not writable in `tasks`, `PATCH /users/5` with `{ "tasks": [{ "id": 7 }] }` (or `connect`, `set`,
+  `disconnect`) still made user 5 the author of task 7, if the user could read and update that task. It
+  answers `403 fields_not_writable` now. Creating a row under a parent works as before.
+  **Check your own lists, too:** a relation writes its foreign key. A list that leaves out `author_id` but
+  has `author` lets clients set it with `{ "author": { "connect": … } }`. `fieldsExcept` leaves out both.
 
 - **New projects have a `.gitignore`.** npm renames a package's `.gitignore` on install, so
   `create-project` never delivered one, and `git add .` committed `.env` with the database password

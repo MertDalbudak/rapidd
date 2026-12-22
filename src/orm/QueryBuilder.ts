@@ -16,7 +16,7 @@ import type {
     PrismaIncludeClause,
     PrismaOrderBy,
     QueryErrorResponse,
-    AclConfig,
+    ModelAcl,
     RapiddUser,
     PrismaErrorInfo,
 } from '../types';
@@ -483,8 +483,9 @@ class QueryBuilder {
         }
 
         for (const part of filterParts) {
-            // Skip invalid filter parts without '='
-            if (part.indexOf('=') === -1) continue;
+            if (part.trim() === '') continue; // a trailing comma
+            // Skipping it would answer with rows the client asked to leave out
+            if (part.indexOf('=') === -1) throw new ErrorResponse(400, "invalid_filter_condition", { condition: part.trim() });
             this.#applyLeafCondition(result, part, user, false);
         }
 
@@ -1396,8 +1397,9 @@ class QueryBuilder {
 
         // Check ACL access for the related model (system users bypass — never run the
         // app's access-filter builder with the null-id system identity)
-        if (!isSystemUser(user) && relation.object && acl.model[relation.object]?.getAccessFilter) {
-            const accessFilter = guardAclFilter(acl.model[relation.object].getAccessFilter!(user), relation.object, 'getAccessFilter');
+        const related: ModelAcl | undefined = acl.model[relation.object];
+        if (!isSystemUser(user) && relation.object && related?.getAccessFilter) {
+            const accessFilter = guardAclFilter(related.getAccessFilter(user), relation.object, 'getAccessFilter');
 
             // ACL explicitly denies access — skip this relation entirely
             if (accessFilter === false) {
@@ -1764,6 +1766,7 @@ class QueryBuilder {
                 continue;
             }
 
+            this.#assertField(modelFields, key, modelName);
             select[key] = true;
         }
 
@@ -1800,6 +1803,11 @@ class QueryBuilder {
         }
 
         return select;
+    }
+
+    /** A requested field must exist — named here, where Prisma's own error would not say which one is wrong */
+    #assertField(fields: Record<string, DMMFField>, field: string, modelName: string): void {
+        if (!fields[field]) throw new ErrorResponse(400, "invalid_field", { field, modelName });
     }
 
     /**
@@ -1867,6 +1875,7 @@ class QueryBuilder {
                 availableRelations.add(field);
                 continue;
             }
+            this.#assertField(this.fields, field, this.name);
             select[field] = true;
         }
 

@@ -5,17 +5,50 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 // =====================================================
 
 /**
+ * The schema's types — empty here. `rapidd build` writes src/models/schema-types.ts, which fills it
+ * from the generated Prisma client:
+ *
+ *   models      Prisma.TypeMap['model'] — rows, filters and write data of every model
+ *   client      PrismaClient            — the type of `prisma`
+ *   userModel   the user table's model  — the fields of the signed-in user
+ *
+ * With it the compiler knows every model, field and relation: in model calls, src/config/acl.ts,
+ * model hooks and `request.user`. Without it everything is accepted, as in plain JavaScript.
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface SchemaTypes {}
+
+/**
+ * What the signed-in user has besides the user table's columns — relations loaded with
+ * `userInclude`, attributes your `resolveUser` adds. Add your own:
+ *
+ *   declare module '../types' { interface UserFields { memberships: { org_id: string }[] } }
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface UserFields {}
+
+/** What an identity provider says about a user without a row in the user table */
+interface IdentityClaims {
+    email?: string;
+    name?: string;
+    username?: string;
+    groups?: string[];
+    roles?: string[];
+    provider?: string;
+}
+
+/**
  * The signed-in user: a user-table row (password stripped), the user resolveUser returns, or
  * for identities without a row their claims ({ id, email, name, groups, roles, provider }).
  * Rapidd assumes nothing but `id` — roles, groups, flags or relations are the app's data,
  * read by its access control (src/config/acl.ts).
+ *
+ * `id` is null for the framework system user (identity-less, bypasses ACL) and for anonymous
+ * requests while sign-in is off.
  */
-export interface RapiddUser {
-    // null for the framework system user (identity-less, bypasses ACL) and for anonymous
-    // requests while sign-in is off
-    id: string | number | null;
-    [key: string]: unknown;
-}
+export type RapiddUser = UserFields & (SchemaTypes extends { userModel: infer U }
+    ? { id: any } & Partial<Omit<Row<U>, 'id'>> & Omit<IdentityClaims, keyof Row<U>>
+    : { id: string | number | null; [key: string]: unknown });
 
 export type AuthStrategy = 'bearer' | 'basic' | 'cookie' | 'header';
 
@@ -308,15 +341,96 @@ export interface AuthEventContext {
 }
 
 // =====================================================
+// SCHEMA TYPES (filled by src/models/schema-types.ts)
+// =====================================================
+
+type SchemaModels = SchemaTypes extends { models: infer T } ? T : Record<never, never>;
+
+type IsAny<T> = 0 extends 1 & T ? true : false;
+type Payload<M> = M extends keyof SchemaModels ? (SchemaModels[M] extends { payload: infer P } ? P : any) : any;
+type Operation<M, O extends string> = M extends keyof SchemaModels
+    ? (SchemaModels[M] extends { operations: Record<O, { args: infer A }> } ? A : any) : any;
+/** `any` where the schema is not known, else `T` */
+type Known<M, T> = IsAny<M> extends true ? any : [keyof SchemaModels] extends [never] ? any : T;
+
+/** The schema's model names (any string while the schema types are not generated) */
+export type ModelName = [keyof SchemaModels] extends [never] ? string : Extract<keyof SchemaModels, string>;
+
+/** The columns of a model, as the database returns them */
+export type Row<M = any> = Known<M, Payload<M> extends { scalars: infer S } ? S : any>;
+export type FieldName<M = any> = Known<M, Extract<keyof Row<M>, string>>;
+
+type Relations<M> = Payload<M> extends { objects: infer O } ? O : any;
+/** The relations of a model */
+export type RelationName<M = any> = Known<M, Extract<keyof Relations<M>, string>>;
+type One<T> = NonNullable<T extends readonly (infer I)[] ? I : T>;
+/** The model a relation leads to */
+type RelatedModel<M, R> = R extends keyof Relations<M> ? (One<Relations<M>[R]> extends { name: infer N } ? N : any) : any;
+type Related<M, R, Rest extends string> = R extends keyof Relations<M>
+    ? Relations<M>[R] extends readonly unknown[] ? Found<RelatedModel<M, R>, Rest>[]
+        : null extends Relations<M>[R] ? Found<RelatedModel<M, R>, Rest> | null : Found<RelatedModel<M, R>, Rest>
+    : any;
+
+/** A Prisma where for the model */
+export type Where<M = any> = Known<M, Operation<M, 'findMany'> extends { where?: infer W } ? NonNullable<W> : any>;
+
+type CreateManyData<M> = Operation<M, 'createMany'> extends { data: infer D } ? (D extends readonly unknown[] ? never : D) : any;
+/** Foreign keys: optional when creating — the relation may be given instead, or a hook sets them */
+type ForeignKey<M> = Operation<M, 'create'> extends { data: infer D }
+    ? D extends unknown ? { [K in keyof D]-?: [D[K]] extends [undefined] ? K : never }[keyof D] : never : never;
+/** What `create` takes: the model's columns, and its relations as nested data */
+export type CreateData<M = any> = Known<M,
+    { [K in keyof CreateManyData<M> as K extends ForeignKey<M> ? never : K]: CreateManyData<M>[K] }
+    & { [K in keyof CreateManyData<M> as K extends ForeignKey<M> ? K : never]?: CreateManyData<M>[K] }
+    & { [R in keyof Relations<M>]?: unknown }>;
+type UpdateColumns<M> = Operation<M, 'updateMany'> extends { data: infer D } ? D : any;
+/** What `update` takes: any of the columns (or Prisma's `{ increment: 1 }`), and relations as nested data */
+export type UpdateData<M = any> = Known<M,
+    { [K in keyof CreateManyData<M>]?: CreateManyData<M>[K] | (K extends keyof UpdateColumns<M> ? UpdateColumns<M>[K] : never) }
+    & { [R in keyof Relations<M>]?: unknown }>;
+
+type Trim<S extends string> = S extends ` ${infer T}` | `${infer T} ` ? Trim<T> : S;
+type Items<S extends string> = S extends `${infer A},${infer B}` ? Trim<A> | Items<B> : Trim<S>;
+type Head<P> = P extends `${infer H}.${string}` ? H : P;
+/** The paths below relation R, as one list again: 'a.b,a.c' → 'b,c' (as a union) */
+type Below<P, R extends string> = P extends `${R}.${infer Rest}` ? Rest : never;
+
+type IsPath<M, P, Columns> = IsAny<M> extends true ? true
+    : P extends '' | 'ALL' ? true
+        : P extends `${infer H}.${infer Rest}` ? (H extends RelationName<M> ? IsPath<RelatedModel<M, H>, Rest, Columns> : false)
+            : P extends RelationName<M> ? true : P extends (Columns extends true ? FieldName<M> : never) ? true : false;
+type Wrong<M, P, Columns> = P extends unknown ? (IsPath<M, P, Columns> extends true ? never : P) : never;
+
+/** `S` when every relation in it exists, else the relations there are — so the error names them */
+export type IncludeParam<M, S> = IsAny<M> extends true ? S : S extends string
+    ? string extends S ? S : [Wrong<M, Items<S>, false>] extends [never] ? S : RelationName<M>
+    : S;
+/** `S` when every field and relation in it exists, else the fields there are */
+export type FieldsParam<M, S> = IsAny<M> extends true ? S : S extends string
+    ? string extends S ? S : [Wrong<M, Items<S>, true>] extends [never] ? S : FieldName<M> | RelationName<M>
+    : S;
+
+type WithRelations<M, P> = Row<M> & { [R in Extract<Head<P>, RelationName<M>> & string]: Related<M, R, Extract<Below<P, R>, string>> };
+/** A row with the relations an include names; for an include only known at run time, every relation may be there */
+export type Found<M = any, I = undefined> = IsAny<M> extends true ? any
+    : [I] extends [never] ? Row<M>
+        : I extends string
+            ? string extends I ? Row<M> & { [R in RelationName<M>]?: any }
+                : I extends 'ALL' ? Row<M> & { [R in RelationName<M>]: Related<M, R, never> } : WithRelations<M, Items<I>>
+            : I extends undefined | null ? Row<M> : Row<M> & { [R in RelationName<M>]?: any };
+/** With `fields`, only the chosen ones are there */
+export type Picked<F, T> = [F] extends [string] ? Partial<T> : [F] extends [null | undefined] ? T : Partial<T>;
+
+// =====================================================
 // ACL
 // =====================================================
 
-export interface ModelAcl {
-    canCreate?: (user: RapiddUser, data?: Record<string, unknown>) => boolean;
-    getAccessFilter?: (user: RapiddUser) => Record<string, unknown> | boolean;
-    getUpdateFilter?: (user: RapiddUser) => Record<string, unknown> | boolean | false;
-    getDeleteFilter?: (user: RapiddUser) => Record<string, unknown> | boolean | false;
-    getOmitFields?: (user: RapiddUser) => string[];
+export interface ModelAcl<M = any> {
+    canCreate?: (user: RapiddUser, data?: Known<M, Partial<CreateData<M>>>) => boolean;
+    getAccessFilter?: (user: RapiddUser) => Where<M> | boolean;
+    getUpdateFilter?: (user: RapiddUser) => Where<M> | boolean;
+    getDeleteFilter?: (user: RapiddUser) => Where<M> | boolean;
+    getOmitFields?: (user: RapiddUser) => FieldName<M>[];
     /**
      * Whitelist of fields the user may WRITE in create/update payloads.
      * Return null/undefined for no restriction. Non-writable fields are silently
@@ -324,11 +438,11 @@ export interface ModelAcl {
      * with `strictWrites: true` (the REST edge) reject such payloads with 403 instead.
      * getOmitFields is always applied additionally — omitted fields are never writable.
      */
-    getWritableFields?: (user: RapiddUser) => string[] | null;
+    getWritableFields?: (user: RapiddUser) => (FieldName<M> | RelationName<M>)[] | null;
 }
 
 export interface AclConfig {
-    model: Record<string, ModelAcl>;
+    model: string extends ModelName ? Record<string, ModelAcl> : { [M in ModelName]?: ModelAcl<M> };
 }
 
 // =====================================================
@@ -340,7 +454,7 @@ export type MiddlewareOperation =
     | 'create' | 'update' | 'upsert' | 'upsertMany'
     | 'delete' | 'get' | 'getMany' | 'count';
 
-export interface MiddlewareContext {
+export interface MiddlewareContext<M = any> {
     model: { name: string };
     operation: string;
     user: RapiddUser | null;
@@ -353,12 +467,12 @@ export interface MiddlewareContext {
      * e.g. capture the old row in `before`, diff against `ctx.result` in `after`.
      */
     state: Record<string, any>;
-    data?: Record<string, unknown>;
+    data?: Known<M, UpdateData<M>>;
     id?: string | number;
-    result?: unknown;
+    result?: any;
     query?: string | Record<string, unknown>;
     /** getMany: the server-side scope (GetManyOptions.where) */
-    where?: Record<string, unknown>;
+    where?: Where<M>;
     include?: string | Record<string, unknown>;
     take?: number;
     skip_offset?: number;
@@ -371,7 +485,7 @@ export interface MiddlewareContext {
     [key: string]: unknown;
 }
 
-export type MiddlewareFn = (context: MiddlewareContext) => Promise<MiddlewareContext | void> | MiddlewareContext | void;
+export type MiddlewareFn<M = any> = (context: MiddlewareContext<M>) => Promise<MiddlewareContext<M> | void> | MiddlewareContext<M> | void;
 
 // =====================================================
 // API RESPONSES
@@ -584,29 +698,29 @@ export interface ModelOptions {
     [key: string]: unknown;
 }
 
-export interface GetManyOptions {
+export interface GetManyOptions<M = any> {
     /**
      * Client filter — the query string (?q=...), or an object of field equality conditions
      * (`{ courseId: '5' }`, parsed by field type). Validated against the ACL either way.
      */
-    q?: string | string[] | Record<string, any>;
+    q?: string | string[] | Known<M, { [F in FieldName<M>]?: unknown }>;
     /**
      * Server-side scope: a Prisma where AND-ed with the client filter and the ACL — e.g. the
      * parent of a sub-route. Trusted as is: never put client input here unparsed.
      */
-    where?: Record<string, unknown>;
+    where?: Where<M>;
     include?: string | Record<string, any>;
     limit?: number;
     offset?: number;
-    /** null/undefined = no ordering (there is deliberately no default sort) */
-    sortBy?: string | null;
+    /** A field, or one of a relation (`author.name`, `posts._count`); without one: by the model's key */
+    sortBy?: Known<M, FieldName<M> | `${RelationName<M>}.${string}`> | null;
     sortOrder?: string | null;
     fields?: string | null;
     pagination?: { page: number; pageSize: number };
     totalResults?: boolean;
 }
 
-export interface GetManyResult<T = Record<string, unknown>> {
+export interface GetManyResult<T = any> {
     data: T[];
     meta: { take: number; skip: number; total?: number; page?: number; pageSize?: number; hasMore?: boolean };
 }
@@ -647,7 +761,13 @@ declare module 'fastify' {
         remoteAddress: string;
         model: import('./orm/Model').Model | null;
         getTranslation(key: string, data?: Record<string, unknown> | null, language?: string): string;
-        parseListQuery(): GetManyOptions;
+        /**
+         * The query of a list request: q, include, fields, sort, limit, offset, totalResults.
+         * Any other parameter is a 400 — name the ones your route reads itself in `allow`.
+         */
+        parseListQuery(options?: { allow?: string[] }): GetManyOptions;
+        /** The query of a request for one record: include and fields; any other parameter is a 400 */
+        parseRecordQuery(options?: { allow?: string[] }): { include: string; fields: string | null };
     }
 
     interface FastifyReply {

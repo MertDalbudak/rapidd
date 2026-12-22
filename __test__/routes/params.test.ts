@@ -560,12 +560,18 @@ describe('sortOrder parameter', () => {
         expect(call.orderBy).toEqual([{ price: 'desc' }, { id: 'asc' }]);
     });
 
-    it('should ignore legacy sortBy/sortOrder params', async () => {
-        await app.inject({ method: 'GET', url: '/api/v1/products?sortBy=price&sortOrder=desc' });
+    it('refuses the legacy sortBy/sortOrder params', async () => {
+        const response = await app.inject({ method: 'GET', url: '/api/v1/products?sortBy=price&sortOrder=desc' });
+        expect(response.statusCode).toBe(400);
+        expect(mockPrismaModel.findMany).not.toHaveBeenCalled();
+    });
 
-        const call = mockPrismaModel.findMany.mock.calls[0][0];
-        // Legacy params are not supported — the default order (by key) applies
-        expect(call.orderBy).toEqual([{ id: 'asc' }]);
+    it('refuses a condition outside q, and one without = inside it', async () => {
+        for (const query of ['price=5', 'q=price:5', 'q=price=5,oops']) {
+            expect([query, (await app.inject({ method: 'GET', url: `/api/v1/products?${query}` })).statusCode]).toEqual([query, 400]);
+        }
+        expect(mockPrismaModel.findMany).not.toHaveBeenCalled();
+        expect((await app.inject({ method: 'GET', url: '/api/v1/products?q=price=5,' })).statusCode).toBe(200); // a trailing comma
     });
 
     it('should return 400 for invalid sortOrder value', async () => {

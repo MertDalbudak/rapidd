@@ -468,7 +468,7 @@ export class Auth {
         return query;
     }
 
-    sanitizeUser(user: Record<string, unknown> | null): RapiddUser | null {
+    sanitizeUser(user: Record<string, any> | null): RapiddUser | null {
         if (!user) return null;
         const { [this.options.passwordField]: _, ...sanitized } = user;
         // user.id is the row's key, whatever its column is called — sessions, tokens and
@@ -479,7 +479,7 @@ export class Auth {
         } else if (key[0] !== 'id' && sanitized[key[0]] != null) {
             sanitized.id = sanitized[key[0]];
         }
-        return sanitized as RapiddUser;
+        return sanitized as unknown as RapiddUser;
     }
 
     /**
@@ -487,14 +487,14 @@ export class Auth {
      * password column and without the fields the user model's access control hides from this
      * user (getOmitFields in src/config/acl.ts). The session keeps the whole row.
      */
-    publicUser(user: Record<string, unknown>): RapiddUser {
+    publicUser(user: Record<string, any>): RapiddUser {
         const sanitized = this.sanitizeUser(user)!;
         const model = this._userModelName();
         const omit = model ? getAcl().model[model]?.getOmitFields?.(sanitized) : undefined;
         if (!omit?.length) return sanitized;
         const visible: Record<string, unknown> = { ...sanitized };
         for (const field of omit) delete visible[field];
-        return visible as RapiddUser;
+        return visible as unknown as RapiddUser;
     }
 
     /** The user table's Prisma model name — DB_USER_TABLE may differ from it in case, as the client lookup allows */
@@ -536,7 +536,7 @@ export class Auth {
         } catch {
             // schema unavailable — values are used as they are
         }
-        const where = Object.fromEntries(key.map((f, i) => [f, parseScalar(fields[f], user[f] ?? parts[i])]));
+        const where = Object.fromEntries(key.map((f, i) => [f, parseScalar(fields[f], (user as Record<string, any>)[f] ?? parts[i])]));
         if (Object.values(where).some((v) => v === undefined || v === null)) return null;
 
         const row = await User.findFirst({ where, ...this.buildUserQuery(false) });
@@ -574,7 +574,7 @@ export class Auth {
 
     // ── JWT Helpers ─────────────────────────────────
 
-    generateAccessToken(user: Record<string, unknown>, sessionId: string | null = null): string {
+    generateAccessToken(user: Record<string, any>, sessionId: string | null = null): string {
         if (!this.options.jwt.secret) {
             throw new Error('[Auth] JWT_SECRET is required');
         }
@@ -590,7 +590,7 @@ export class Auth {
      * Sign a refresh token. Tokens issued by sessions carry `sid` (the session) and `jti`
      * (its position in the rotation chain); without them it is a legacy, unbound token.
      */
-    generateRefreshToken(user: Record<string, unknown>, sessionId?: string, jti?: string): string {
+    generateRefreshToken(user: Record<string, any>, sessionId?: string, jti?: string): string {
         const secret = this.options.jwt.refreshSecret || this.options.jwt.secret;
         if (!secret) throw new Error('[Auth] JWT_SECRET is required');
 

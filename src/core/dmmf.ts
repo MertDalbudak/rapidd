@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import type { DMMF, DMMFModel, DMMFField, RelationConfig } from '../types';
+import type { DMMF, DMMFModel, DMMFField, RelationConfig, ModelName, FieldName, RelationName } from '../types';
 
 let _dmmf: DMMF | null = null;
 let _dmmfPromise: Promise<DMMF> | null = null;
@@ -95,6 +95,22 @@ export function getFields(modelName: string): Record<string, DMMFField> {
     }, {});
     _fieldsCache.set(modelName, fields);
     return fields;
+}
+
+/**
+ * All fields and relations of a model but these — for getWritableFields in src/config/acl.ts:
+ * `getWritableFields: () => fieldsExcept('users', 'password')`
+ *
+ * A relation and its foreign key are two ways to write the same column: `author_id` leaves out
+ * `author` as well (`{ author: { connect: { id: 5 } } }` would set it), and the other way round.
+ */
+export function fieldsExcept<M extends ModelName>(modelName: M, ...hidden: (FieldName<M> | RelationName<M>)[]): (FieldName<M> | RelationName<M>)[] {
+    const fields = Object.values(getFields(modelName));
+    const columns = (field: DMMFField): readonly string[] => field.relationFromFields ?? [];
+    const out = new Set<string>(hidden);
+    for (const field of fields) if (out.has(field.name)) columns(field).forEach((column) => out.add(column));
+    return fields.filter((field) => !out.has(field.name) && !columns(field).some((column) => out.has(column)))
+        .map((field) => field.name) as (FieldName<M> | RelationName<M>)[];
 }
 
 /**

@@ -6,7 +6,7 @@ export interface LocalUserSource {
     getUserModel(): any | null;
     readonly options: { identifierFields: string[]; passwordField: string; saltRounds: number };
     buildUserQuery(includePassword: boolean): Record<string, unknown>;
-    sanitizeUser(user: Record<string, unknown> | null): RapiddUser | null;
+    sanitizeUser(user: Record<string, any> | null): RapiddUser | null;
 }
 
 /**

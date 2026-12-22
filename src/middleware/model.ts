@@ -1,12 +1,9 @@
 /**
  * Model Middleware — Register before/after hooks for CRUD operations.
  *
- * Import this file in main.ts (before start()) to activate middleware.
+ * main.ts and test/helper.ts load this file; a script that needs the hooks imports it.
  * Hooks run for all models by default; pass a model name as the last
  * argument to scope a hook to a specific model.
- *
- * Usage:
- *   import './src/middleware/model';
  *
  * Available hooks:  'before' | 'after'
  * Available ops:    'create' | 'update' | 'upsert' | 'upsertMany'
