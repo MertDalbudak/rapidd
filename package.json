@@ -95,7 +95,7 @@
   },
   "devDependencies": {
     "@node-saml/node-saml": "^5.2.0",
-    "@rapidd/build": "^3.1.0",
+    "@rapidd/build": "^3.2.0",
     "@types/bcrypt": "^6.0.0",
     "@types/jest": "^30.0.0",
     "@types/jsonwebtoken": "^9.0.10",
