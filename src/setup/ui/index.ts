@@ -4,6 +4,7 @@ import { installComponents } from './components';
 import { installStartPages } from './pages/start';
 import { installModelPage } from './pages/model';
 import { installRlsPage } from './pages/rls';
+import { installRlsGuide } from './pages/rlsguide';
 import { installServicesPage } from './pages/services';
 import { installRateLimitsPage } from './pages/ratelimits';
 import { installReviewPage } from './pages/review';
@@ -22,6 +23,7 @@ const MODULES: ((R: unknown) => void)[] = [
     installStartPages,
     installModelPage,
     installRlsPage,
+    installRlsGuide,
     installServicesPage,
     installRateLimitsPage,
     installReviewPage,

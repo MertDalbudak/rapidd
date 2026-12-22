@@ -33,6 +33,7 @@ export function installStartPages(R) {
         const p = S.state.project;
         const services = Object.keys((R.fileJson('app', {}) || {}).services || {}).length;
         const limits = Object.keys(R.fileJson('rateLimit', {}) || {}).length;
+        const rules = (R.fileJson('rls', {}) || {}).rules;
         const steps = [
             { page: 'database', title: 'Database', state: R.byId.database.status(),
                 text: R.hasValue('DATABASE_URL') ? (S.checks.database && S.checks.database.ok ? 'Connected — ' + S.checks.database.message : 'Connection string set' + (S.checks.database ? '' : ' — test it')) : 'Connect the API to PostgreSQL, MySQL or MariaDB' },
@@ -47,7 +48,8 @@ export function installStartPages(R) {
                 text: p.acl.error ? 'src/config/acl.ts does not load: ' + p.acl.error
                     : p.schema.models.length === 0 ? 'In code — src/config/acl.ts'
                         : p.acl.missing.length ? p.acl.missing.length + ' of ' + p.schema.models.length + ' models without an entry in src/config/acl.ts' : 'Every model has an entry in src/config/acl.ts' },
-            { page: 'rls', title: 'Row-level security', state: '', text: 'Database-enforced isolation (PostgreSQL)', optional: true },
+            { page: 'rls', title: 'Row-level security', state: rules ? 'ok' : '', optional: true,
+                text: rules ? 'Set up — PostgreSQL keeps the rows of ' + rules.owner + ' apart' : 'Let PostgreSQL keep the rows of customers or users apart — in four steps, without SQL' },
             { page: 'services', title: 'Services', state: '', text: services ? services + ' external API' + (services === 1 ? '' : 's') + ' configured' : 'APIs your app calls with ApiClient', optional: true },
             { page: 'ratelimits', title: 'Rate limits', state: '', text: limits ? limits + ' path rule' + (limits === 1 ? '' : 's') : 'Default limit only', optional: true },
         ];

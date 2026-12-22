@@ -261,6 +261,21 @@ describe('HTTP setup wizard', () => {
             expect(mysql).toMatchObject({ provider: 'mysql', supported: false, active: false, variablesSource: 'config' });
         });
 
+        it('guided row-level security: every step needs the password and says what is in its way', async () => {
+            await start();
+            const call = (url: string, payload: object, headers = bearer as Record<string, string>) => wizard.app.inject({ method: 'POST', url: `/setup/api/rls/${url}`, headers, payload });
+            for (const url of ['plan', 'plan/apply', 'role', 'role/create', 'preview']) {
+                expect([url, (await call(url, {}, {})).statusCode]).toEqual([url, 401]);
+                const mysql = await call(url, { changes: { DATABASE_URL: 'mysql://u:p@h/db' } });
+                expect([url, mysql.statusCode, mysql.json().error]).toEqual([url, 400, 'Row-level security needs PostgreSQL']);
+                const unreachable = await call(url, { changes: { DATABASE_URL: 'postgresql://u:s3cret@127.0.0.1:1/db' } });
+                expect([url, unreachable.statusCode]).toEqual([url, 400]);
+                expect(unreachable.json().error).toMatch(/127\.0\.0\.1:1|refused/i);
+                expect(unreachable.body).not.toContain('s3cret');
+            }
+            expect(fs.existsSync(path.join(dir, 'config', 'rls.json'))).toBe(false);
+        });
+
         it('indexes: the lookups without one — from the schema alone while the database cannot be read; adding needs ids', async () => {
             fs.writeFileSync(path.join(dir, 'prisma', 'schema.prisma'), 'datasource db {\n  provider = "postgresql"\n}\nmodel user {\n  id Int @id\n  email String @unique\n  posts post[]\n}\nmodel post {\n  id Int @id\n  user_id Int\n  user user @relation(fields: [user_id], references: [id])\n}\n');
             await start();

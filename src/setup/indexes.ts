@@ -8,6 +8,7 @@ import { runAction, runPrisma } from './actions';
 import type { ActionResult } from './actions';
 import { writeSchema, SchemaEditError } from './schema';
 import { loadCodeAcl } from './models';
+import { usesMigrations, writeMigration, undoMigration } from './migrations';
 import { listItems } from './catalog';
 import type { Values } from './catalog';
 import { linkFromEnv } from '../auth/identity';
@@ -465,7 +466,7 @@ const schemaFile = (root: string) => path.join(root, 'prisma', 'schema.prisma');
 
 /** What the wizard shows: the lookups without an index, each with Prisma's SQL for it */
 export async function analyzeIndexes(root: string, values: Values): Promise<IndexAnalysis> {
-    const via = fs.existsSync(path.join(root, 'prisma', 'migrations')) ? 'migration' : 'database';
+    const via = usesMigrations(root) ? 'migration' : 'database';
     const result: IndexAnalysis = { provider: null, via, database: { checked: false }, suggestions: [], notes: [] };
     const schema = await readSchema(root);
     if (!schema.dmmf) return { ...result, error: schema.exists ? 'Fix the errors in prisma/schema.prisma first' : 'prisma/schema.prisma does not exist' };
@@ -624,24 +625,6 @@ async function dropIndexes(values: Values, provider: 'postgresql' | 'mysql', cho
     return dropped;
 }
 
-/** A migration of these statements in prisma/migrations, named as Prisma names them — its name */
-function writeMigration(root: string, statements: string[]): string {
-    const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
-    for (let n = 1; ; n++) {
-        // Another one this second gets a number
-        const name = `${stamp}_add_indexes${n > 1 ? `_${n}` : ''}`;
-        const dir = path.join(root, 'prisma', 'migrations', name);
-        try {
-            fs.mkdirSync(dir);
-        } catch (err) {
-            if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
-            throw err;
-        }
-        fs.writeFileSync(path.join(dir, 'migration.sql'), statements.map((s) => `-- CreateIndex\n${s}`).join('\n\n') + '\n');
-        return name;
-    }
-}
-
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : word.endsWith('x') ? 'es' : 's'}`;
 
 /**
@@ -669,7 +652,7 @@ async function addIndexes(root: string, values: Values, ids: string[]): Promise<
     const source = fs.readFileSync(schemaFile(root), 'utf8');
 
     if (analysis.via === 'migration') {
-        const migration = writeMigration(root, chosen.map((s) => s.statement!));
+        const migration = writeMigration(root, 'add_indexes', chosen.map((s) => `-- CreateIndex\n${s.statement!}`).join('\n\n'));
         try {
             await writeSchema(root, schemaWithIndexes(source, missing));
         } catch (err) {
@@ -679,8 +662,7 @@ async function addIndexes(root: string, values: Values, ids: string[]): Promise<
         const sql = fs.readFileSync(path.join(root, 'prisma', 'migrations', migration, 'migration.sql'), 'utf8');
         const deploy = await runAction('migrate', values, root);
         if (!deploy.ok) {
-            // Undone: a failed migration left recorded would block every later deploy (P3009)
-            const resolve = await runPrisma(['migrate', 'resolve', '--rolled-back', migration], { ...values, DATABASE_URL: values.DATABASE_URL_ADMIN || values.DATABASE_URL });
+            const undone = await undoMigration(root, values, migration);
             // Its statements run one by one: those before the failing one have built their index
             let cleanup: string;
             try {
@@ -689,12 +671,11 @@ async function addIndexes(root: string, values: Values, ids: string[]): Promise<
             } catch (err) {
                 cleanup = `Could not drop what it had built: ${explain(err)}`;
             }
-            fs.rmSync(path.join(root, 'prisma', 'migrations', migration), { recursive: true, force: true });
             await writeSchema(root, source);
             return {
                 ok: false,
                 message: `prisma migrate deploy failed — the migration is removed again${values.DATABASE_URL_ADMIN ? '' : ' (an index needs the table\'s owner: set DATABASE_URL_ADMIN when the API\'s role isn\'t it)'}`,
-                output: `prisma/migrations/${migration}/migration.sql\n${sql}\n$ prisma migrate deploy\n${deploy.output.trim()}\n\n$ prisma migrate resolve --rolled-back ${migration}\n${resolve.output.trim()}\n\n${cleanup}`,
+                output: `prisma/migrations/${migration}/migration.sql\n${sql}\n$ prisma migrate deploy\n${deploy.output.trim()}\n\n${undone}\n\n${cleanup}`,
             };
         }
         const generate = await runAction('generate', values, root);

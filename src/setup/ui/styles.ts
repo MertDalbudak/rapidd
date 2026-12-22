@@ -242,6 +242,7 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .table tr:last-child td { border-bottom: 0; }
 .table tbody tr:hover td { background: var(--surface-2); }
 .table td.shrink, .table th.shrink { width: 1%; white-space: nowrap; }
+.table th.num { text-align: right; }
 .table td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .table .sub { color: var(--text-3); font-size: 12px; }
 .table .sub a { color: inherit; } .table .sub a:hover { color: var(--brand); }

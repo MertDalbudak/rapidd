@@ -18,6 +18,7 @@ export function installRlsPage(R) {
             R.refreshChrome();
         });
     }
+    R.loadRls = load;
 
     function variables() {
         const rules = R.fileJson('rls', { variables: {} });
@@ -268,13 +269,13 @@ export function installRlsPage(R) {
             return S.rls && S.rls.tables.some((t) => t.enabled && t.policies.length) && !S.rls.warnings.length ? 'ok' : '';
         },
         enter: () => {
-            load().catch((err) => R.toast('bad', err.message));
+            load().then(() => (S.rls.supported && !S.rls.error ? R.loadRlsPlan() : null)).catch((err) => R.toast('bad', err.message));
             if (!S.project) R.loadProject().catch(() => undefined);
         },
         render: () => {
             const json = !!S.ui['json-rls'];
-            const head = R.pageHead('Row-level security', 'Isolation the database enforces: policies decide which rows each request sees — even a bug in the API cannot leak another tenant’s data. Works alongside access control.', [
-                R.button('Refresh', { icon: 'refresh', onClick: load }),
+            const head = R.pageHead('Row-level security', 'The database itself decides which rows each request sees, so a bug or a forgotten filter in the API cannot show one customer the data of another. Works alongside access control.', [
+                R.button('Refresh', { icon: 'refresh', onClick: () => Promise.all([load(), R.loadRlsPlan()]) }),
                 R.button(json ? 'Editor' : 'JSON', { icon: json ? 'lock' : 'code', onClick: () => { S.ui['json-rls'] = !json; R.render(); } }),
             ]);
             if (json) return [head, R.card({ title: 'config/rls.json', icon: 'file' }, h('div', { style: { padding: '14px 0' } }, R.jsonEditor('rls', '{ "variables": { "<name>": "user.<attribute>" | "header.<name>" } } — each variable is set as ' + namespace() + '.<name> before every query.')))];
@@ -285,6 +286,14 @@ export function installRlsPage(R) {
                 out.push(R.notice('info', 'MySQL and MariaDB have no row-level security', 'Restrict rows with access control in src/config/acl.ts — Data model & API shows which models have an entry.'));
                 return out;
             }
+            if (!S.rls.error) out.push(...R.rlsGuide());
+            // By hand: for what the steps above cannot say
+            const details = S.ui.rlsDetails || !!S.rls.error || !!(S.rlsPlan && S.rlsPlan.error);
+            if (!S.rls.error) {
+                out.push(h('div', { style: { margin: '4px 0 14px' } }, R.button(details ? 'Hide variables and policies' : 'Variables and policies by hand', { kind: 'ghost', icon: details ? 'chevronDown' : 'chevronRight', id: 'rls-details',
+                    onClick: () => { S.ui.rlsDetails = !details; R.render(); } })));
+            }
+            if (!details) return out;
             if (!S.rls.error) out.push(enforcementCard());
             out.push(variablesCard());
             if (S.rls.supported && !S.rls.error) out.push(tablesCard());

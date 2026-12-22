@@ -1,7 +1,8 @@
 import { FastifyPluginAsync } from 'fastify';
 import fp from 'fastify-plugin';
-import { requestContext, rlsEnabled } from '../core/prisma';
+import { prisma, requestContext, rlsEnabled } from '../core/prisma';
 import rlsContextFn from '../config/rls';
+import { Logger } from '../utils/Logger';
 import type { RLSVariables } from '../types';
 
 /**
@@ -19,6 +20,11 @@ import type { RLSVariables } from '../types';
 const rlsPlugin: FastifyPluginAsync = async (fastify) => {
     if (!rlsEnabled) return;
 
+    // In the background: the API starts without waiting for it, and without a database too
+    fastify.addHook('onReady', async () => {
+        void warnWhenSkipped().catch(() => undefined);
+    });
+
     fastify.addHook('preHandler', (request, _reply, done) => {
         const result = rlsContextFn(request);
 
@@ -31,6 +37,15 @@ const rlsPlugin: FastifyPluginAsync = async (fastify) => {
         }
     });
 };
+
+/** Policies that do nothing are worse than none: PostgreSQL skips them for superusers and the tables' owner */
+async function warnWhenSkipped(): Promise<void> {
+    const skipped: { role: string; table: string }[] = await prisma.$queryRawUnsafe(
+        `SELECT current_user::text AS role, c.relname::text AS table FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE c.relrowsecurity AND c.relkind IN ('r', 'p') AND NOT row_security_active(c.oid) AND EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid)`);
+    if (!skipped?.length) return;
+    Logger.warn(`Row-level security does not protect ${skipped.map((s) => s.table).join(', ')}: the API connects as ${skipped[0].role}, a superuser or the tables' owner, and PostgreSQL skips the policies for it. Connect DATABASE_URL as a role of its own — npm run setup → Row-level security creates one.`);
+}
 
 function runWithContext(variables: RLSVariables, done: () => void): void {
     // Filter out null/undefined values

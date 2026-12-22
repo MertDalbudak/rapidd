@@ -6,8 +6,9 @@ import { buildSections, currentValues, plainValues, validate, saveSettings, expo
 import type { ExportFormat } from './settings';
 import { matches } from './catalog';
 import type { CheckName, Values } from './catalog';
-import { runCheck, CHECK_NAMES } from './checks';
-import { inspectProject, alignSchemaProvider, readSchema, forgetConfigModules } from './project';
+import { runCheck, CHECK_NAMES, explain } from './checks';
+import { detectProvider } from '../core/adapter';
+import { inspectProject, alignSchemaProvider, readSchema, forgetConfigModules, loadRlsContext } from './project';
 import { runAction, actionBlocker, buildSupport } from './actions';
 import type { ActionName, BuildOptions } from './actions';
 import { adminStatus, createFirstUser } from './admin';
@@ -16,6 +17,10 @@ import { CONFIG_FILES, isConfigFileId, readConfigText, validateConfigFile, write
 import type { ConfigFileId } from './files';
 import { modelsOverview, routePrefixes } from './models';
 import { rlsStatus, rlsStatements, applyRls, RlsSpecError } from './rls';
+import { rlsConfig, rlsPlanFor, applyRlsPlan, planApiRole, createApiRole, previewRls } from './rlsSetup';
+import { RlsPlanError } from './rlsPlan';
+import type { RlsChoice } from './rlsPlan';
+import { usesMigrations } from './migrations';
 import { renameRelations, jsonTextColumns, typeJsonColumns, writeSchema, SchemaEditError } from './schema';
 import { analyzeIndexes, applyIndexes } from './indexes';
 import { samlIdpSummary, samlServiceValues, samlServiceMetadataXml, uploadsToDefault, idpMetadataPath } from './saml';
@@ -442,6 +447,100 @@ export async function startWizardServer(options: WizardOptions): Promise<WizardH
         };
         api.post('/rls/sql', (request, reply) => rlsChange(request, reply, false));
         api.post('/rls/apply', (request, reply) => rlsChange(request, reply, true));
+
+        /** A guided step of row-level security: what is wrong with the answers or the database is a 400, in words */
+        const rlsStep = async <T>(reply: FastifyReply, run: () => Promise<T>) => {
+            try {
+                return await run();
+            } catch (err) {
+                return reply.code(400).send({ error: err instanceof RlsSpecError || err instanceof RlsPlanError ? err.message : explain(err) });
+            }
+        };
+        const rlsInput = async (request: FastifyRequest) => {
+            const { sections } = await context();
+            const values = merged(sections, changesOf(request));
+            const { dmmf } = await readSchema(root);
+            if (!dmmf) throw new RlsSpecError('Fix the errors in prisma/schema.prisma first');
+            if (detectProvider(values.DATABASE_URL || '') !== 'postgresql') throw new RlsSpecError('Row-level security needs PostgreSQL');
+            return { sections, values, dmmf, config: rlsConfig(root, filesOf(request).rls) };
+        };
+        /** Variables a function of its own in src/config/rls.ts does not set, though the rules read them */
+        const unsetVariables = async (variables: Record<string, string>): Promise<string[]> => {
+            const user = Object.fromEntries(Object.values(variables).map((source) => [source.slice('user.'.length), '1']));
+            const set = await loadRlsContext()({ user, headers: {}, query: {}, params: {}, body: {} } as any);
+            return Object.keys(variables).filter((name) => set?.[name] === undefined || set[name] === null);
+        };
+        const rlsPlan = async (request: FastifyRequest) => {
+            const input = await rlsInput(request);
+            const body = (request.body ?? {}) as { choice?: Partial<RlsChoice>; remove?: boolean };
+            const plan = await rlsPlanFor(input.dmmf, input.values, input.config, { choice: body.choice, remove: body.remove === true });
+            const project = await inspectProject(root, input.values);
+            const unset = project.rls.source === 'code' ? await unsetVariables(plan.variables) : [];
+            return { ...input, plan, unset };
+        };
+
+        /** The rules for these answers (default: those of config/rls.json, else a proposal) and what applying them changes */
+        api.post('/rls/plan', (request, reply) => rlsStep(reply, async () => {
+            const { plan, unset, config } = await rlsPlan(request);
+            return { ...plan, unset, saved: !!config.rules, via: usesMigrations(root) ? 'migration' : 'database' };
+        }));
+
+        /** Apply them: the variables and the answers to config/rls.json, the policies to the database */
+        api.post('/rls/plan/apply', (request, reply) => rlsStep(reply, async () => {
+            const { plan, unset, config, values, sections } = await rlsPlan(request);
+            if ((request.body as { hash?: string }).hash !== plan.hash) return reply.code(409).send({ error: 'The database or the schema changed meanwhile — look at the rules again' });
+            if (unset.length) throw new RlsSpecError(`src/config/rls.ts sets the variables with a function of its own: add ${unset.join(', ')} there first`);
+            if (values.RLS_ENABLED === 'false' && currentValues(sections).RLS_ENABLED?.locked) throw new RlsSpecError('RLS_ENABLED=false is set by the environment: the API would set no variables and see no rows — remove it there first');
+            // The variables first: policies that read one nobody sets would hide every row from the API
+            const before = readConfigText(root, 'rls');
+            // Removed: the next look starts from the proposal again
+            const removed = (request.body as { remove?: boolean }).remove === true;
+            const next = { ...config, variables: { ...config.variables, ...plan.variables }, rules: removed ? undefined : plan.choice };
+            writeConfigFiles(root, { rls: JSON.stringify(next, null, 4) });
+            forgetConfigModules();
+            const result = await applyRlsPlan(root, values, plan);
+            if (!result.ok) {
+                if (before !== null) writeConfigFiles(root, { rls: before });
+                else fs.rmSync(path.join(root, CONFIG_FILES.rls.path), { force: true });
+                forgetConfigModules();
+                return result;
+            }
+            if (values.RLS_ENABLED === 'false') saveSettings({ RLS_ENABLED: '' }, sections, envFilePath());
+            Logger.log(`Setup: ${result.message}`);
+            return result;
+        }));
+
+        /** The database role made for the API: what creating it runs, or (create) made, tried and saved as DATABASE_URL */
+        api.post('/rls/role', (request, reply) => rlsStep(reply, async () => {
+            const { values } = await rlsInput(request);
+            return planApiRole(values, (request.body as { name?: string }).name);
+        }));
+        api.post('/rls/role/create', (request, reply) => rlsStep(reply, async () => {
+            const { values, sections } = await rlsInput(request);
+            const { ok, message, settings } = await createApiRole(values, (request.body as { name?: string }).name);
+            if (!ok || !settings) return { ok, message };
+            Logger.log(`Setup: ${message}`);
+            // Set by the environment, or a file that cannot be written: shown once, to be put there by hand
+            const current = currentValues(sections);
+            if (current.DATABASE_URL?.locked || current.DATABASE_URL_ADMIN?.locked) return { ok, message, settings, reason: 'These are set by the environment — change them there' };
+            try {
+                saveSettings(settings, sections, envFilePath());
+            } catch (err) {
+                return { ok, message, settings, reason: `They could not be saved (${(err as Error).message}) — set them by hand` };
+            }
+            return { ok, message };
+        }));
+
+        /** What one user sees of each table, asked over the API's own connection */
+        api.post('/rls/preview', (request, reply) => rlsStep(reply, async () => {
+            const { values, dmmf } = await rlsInput(request);
+            const body = (request.body ?? {}) as { id?: unknown; search?: unknown };
+            const project = await inspectProject(root, values);
+            return previewRls(dmmf, values, modelsOverview(root, dmmf, undefined, project.userModel), loadRlsContext(), {
+                id: typeof body.id === 'string' ? body.id : undefined,
+                search: typeof body.search === 'string' ? body.search : undefined,
+            });
+        }));
 
         /**
          * SAML: the identity provider as its metadata describes it (the unsaved upload, the URL or

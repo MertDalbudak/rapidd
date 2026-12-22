@@ -5,7 +5,7 @@ import { detectProvider } from '../core/adapter';
 import { isConfigContext } from '../core/rlsRules';
 import { codeAcl } from './models';
 import { readConfigText } from './files';
-import type { DMMF, DMMFField, DMMFModel } from '../types';
+import type { DMMF, DMMFField, DMMFModel, RlsContextFn } from '../types';
 import { idpMetadataPath, uploadsToDefault } from './saml';
 
 /**
@@ -279,6 +279,14 @@ export function forgetConfigModules(): void {
             // not there
         }
     }
+}
+
+/** The function that makes the RLS variables of a request, as the API would load it now */
+export function loadRlsContext(): RlsContextFn {
+    forgetConfigModules();
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const loaded = require('../config/rls');
+    return loaded.default || loaded;
 }
 
 /** Where the RLS variables come from — src/config/rls.ts built from config/rls.json, or its own function */
